@@ -15,6 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -32,7 +39,9 @@ jobs:
         run: go vet ./...
 
       - name: Run tests
-        run: go test ./...
+        env:
+          TASKFORGE_TEST_REDIS_ADDR: localhost:6379
+        run: go test -race -count=1 ./...
 
       - name: Build API
         run: go build ./cmd/api
