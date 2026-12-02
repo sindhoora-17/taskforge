@@ -121,13 +121,15 @@ func main() {
 		workerConcurrency,
 	)
 
+	executionCtx, cancelExecution := context.WithCancel(context.Background())
+	defer cancelExecution()
 	var waitGroup sync.WaitGroup
 
-	waitGroup.Add(2)
+	waitGroup.Add(3)
 
 	go func() {
 		defer waitGroup.Done()
-		messageRecovery.Run(ctx)
+		messageRecovery.RunWithDrain(ctx, executionCtx)
 	}()
 
 	go func() {
@@ -135,8 +137,29 @@ func main() {
 		retryScheduler.Run(ctx)
 	}()
 
-	workerPool.Run(ctx)
-	waitGroup.Wait()
+	go func() {
+		defer waitGroup.Done()
+		workerPool.RunWithDrain(ctx, executionCtx)
+	}()
+	done := make(chan struct{})
+	go func() { waitGroup.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		log.Print("Worker intake stopped; draining active jobs")
+		select {
+		case <-done:
+		case <-time.After(25*time.Second):
+			log.Print("Worker drain deadline expired; canceling active executions")
+			cancelExecution()
+			select {
+			case <-done:
+			case <-time.After(5*time.Second):
+				log.Print("Worker cancellation deadline expired; leaving pending messages recoverable")
+				os.Exit(1)
+			}
+		}
+	}
 
 	log.Printf("Worker process %s stopped", consumerName)
 }
