@@ -298,13 +298,13 @@ func TestIdempotencyResponses(t *testing.T) {
 		handler.createJobHandler(res, req)
 		return res
 	}
-	body := `{"type":"slow_task","payload":{"a":1,"b":2}}`
+	body := `{"type":"slow_task","payload":{"duration_ms":1000}}`
 	first := send("test-key", body)
 	if first.Code != http.StatusAccepted { t.Fatal(first.Code, first.Body.String()) }
-	replay := send("test-key", `{"type":"slow_task","payload":{"b":2,"a":1},"max_attempts":3,"timeout_seconds":30}`)
+	replay := send("test-key", `{"type":"slow_task","payload":{ "duration_ms": 1000 },"max_attempts":3,"timeout_seconds":30}`)
 	if replay.Code != http.StatusOK || replay.Header().Get("Idempotency-Replayed") != "true" ||
 		replay.Header().Get("Location") != first.Header().Get("Location") { t.Fatal(replay.Code, replay.Body.String()) }
-	if res := send("test-key", `{"type":"slow_task","payload":{"a":3}}`); res.Code != http.StatusConflict { t.Fatal(res.Code) }
+	if res := send("test-key", `{"type":"slow_task","payload":{"duration_ms":2000}}`); res.Code != http.StatusConflict { t.Fatal(res.Code) }
 	if len(repo.jobs) != 1 { t.Fatal("duplicate jobs created") }
 	if res := send("bad key", body); res.Code != http.StatusBadRequest { t.Fatal(res.Code) }
 	if res := send("another", body+" {}"); res.Code != http.StatusBadRequest { t.Fatal(res.Code) }
