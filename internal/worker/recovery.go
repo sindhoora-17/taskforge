@@ -50,6 +50,10 @@ func NewRecovery(
 }
 
 func (r *Recovery) Run(ctx context.Context) {
+	r.RunWithDrain(ctx, ctx)
+}
+
+func (r *Recovery) RunWithDrain(ctx, executionCtx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 
@@ -64,14 +68,14 @@ func (r *Recovery) Run(ctx context.Context) {
 
 	cursor := "0-0"
 
-	r.recover(ctx, &cursor)
+	r.recoverWithDrain(ctx, executionCtx, &cursor)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			r.recover(ctx, &cursor)
+			r.recoverWithDrain(ctx, executionCtx, &cursor)
 		}
 	}
 }
@@ -80,6 +84,11 @@ func (r *Recovery) recover(
 	ctx context.Context,
 	cursor *string,
 ) {
+	r.recoverWithDrain(ctx, ctx, cursor)
+}
+
+func (r *Recovery) recoverWithDrain(ctx, executionCtx context.Context, cursor *string) {
+	if ctx.Err() != nil { return }
 	messages, nextCursor, err := r.queue.ClaimStale(
 		ctx,
 		r.consumerName,
@@ -108,7 +117,7 @@ func (r *Recovery) recover(
 		)
 
 		if err := processWithHeartbeat(
-			ctx,
+			executionCtx,
 			r.queue,
 			r.processor,
 			r.consumerName,
