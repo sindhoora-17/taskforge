@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {allowed} from './[...path].js';
+import {allowed} from '../api/proxy.js';
 test('proxy allowlist excludes operator actions and arbitrary URLs',()=>{
  assert.equal(allowed('GET','/jobs'),true);
  assert.equal(allowed('POST','/jobs'),true);

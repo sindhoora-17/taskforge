@@ -9,7 +9,8 @@ export default async function handler(req,res){
  res.setHeader('X-Content-Type-Options','nosniff');
  const fail=(code,error)=>res.status(code).json({error});
  const incoming=new URL(req.url,'http://localhost');
- const path=incoming.pathname.slice(4);
+ const path=incoming.pathname==='/api/proxy' ? incoming.searchParams.get('__route') : incoming.pathname.slice(4);
+ if(typeof path!=='string')return fail(400,'missing API route');
  if(!allowed(req.method,path))return fail(405,'operation unavailable in public demo');
  const origin=process.env.TASKFORGE_BACKEND_URL;
  const key=process.env.TASKFORGE_API_KEY;

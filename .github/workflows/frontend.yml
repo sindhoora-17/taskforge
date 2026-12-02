@@ -19,7 +19,7 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm run build
-      - run: node --test api/proxy.test.mjs
+      - run: node --test tests/proxy.test.mjs
       - name: Build public demo
         env:
           VITE_PUBLIC_DEMO: 'true'
