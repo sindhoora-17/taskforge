@@ -51,6 +51,10 @@ func TestExecutionFencing(t *testing.T) {
 	if err := repo.MarkRetrying(ctx, id, 1, "temporary", due); err != nil {
 		t.Fatal(err)
 	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM job_outbox WHERE job_id = $1 AND event_type = 'retry' AND execution_attempt = 1 AND next_attempt_at = $2", id, due).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("missing durable retry event: %d, %v", count, err)
+	}
 	claim(job.StatusRetrying, 1, false)
 	if _, err := pool.Exec(ctx, "UPDATE jobs SET next_attempt_at = NOW() - INTERVAL '1 second' WHERE id = $1", id); err != nil {
 		t.Fatal(err)
@@ -59,18 +63,21 @@ func TestExecutionFencing(t *testing.T) {
 	for _, err := range []error{
 		repo.UpdateStatus(ctx, id, job.StatusCompleted, 1),
 		repo.MarkRetrying(ctx, id, 1, "stale", due),
-		repo.MarkFailed(ctx, id, 1, "stale"),
+		repo.MarkFailed(ctx, id, 1, "stale", "stale-message"),
 	} {
 		if !errors.Is(err, ErrExecutionLost) {
 			t.Fatalf("expected stale attempt rejection, got %v", err)
 		}
 	}
 	claim(job.StatusRunning, 2, false)
-	if err := repo.UpdateStatus(ctx, id, job.StatusCompleted, 2); err != nil {
+	if err := repo.MarkFailed(ctx, id, 2, "final error", "message-2"); err != nil {
 		t.Fatal(err)
 	}
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM job_outbox WHERE job_id = $1 AND event_type = 'dead_letter' AND execution_attempt = 2 AND original_message_id = 'message-2' AND execution_error = 'final error'", id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("missing durable failure event: %d, %v", count, err)
+	}
 	stored, err := repo.GetByID(ctx, id)
-	if err != nil || stored.Status != job.StatusCompleted || stored.Attempts != 2 {
+	if err != nil || stored.Status != job.StatusFailed || stored.Attempts != 2 {
 		t.Fatalf("unexpected final state: %+v, %v", stored, err)
 	}
 }
