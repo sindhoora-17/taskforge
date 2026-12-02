@@ -50,6 +50,7 @@ type Repository interface {
 		jobID string,
 		attempts int,
 		lastError string,
+		originalMessageID string,
 	) error
 }
 
@@ -59,18 +60,6 @@ type MessageQueue interface {
 		messageID string,
 	) error
 
-	ScheduleRetry(
-		ctx context.Context,
-		message queue.Message,
-		nextAttemptAt time.Time,
-	) error
-
-	MoveToDeadLetter(
-		ctx context.Context,
-		message queue.Message,
-		attempts int,
-		lastError string,
-	) error
 }
 
 type Executor interface {
@@ -145,16 +134,16 @@ func (p *Processor) Process(
 			return fmt.Errorf("job %s has exhausted its attempt budget", storedJob.ID)
 		}
 		reason := "execution attempt exhausted after worker recovery"
-		if err := p.repository.MarkFailed(ctx, storedJob.ID, storedJob.Attempts, reason); err != nil {
+		if err := p.repository.MarkFailed(ctx, storedJob.ID, storedJob.Attempts, reason, message.ID); err != nil {
 			return fmt.Errorf("mark exhausted recovered job: %w", err)
 		}
-		return p.queue.MoveToDeadLetter(ctx, message, storedJob.Attempts, reason)
+		return p.queue.Acknowledge(ctx, message.ID)
 	}
 
-	// Preserve a retry's due time if an earlier duplicate is recovered.
+	// The durable outbox owns the retry schedule; discard early duplicates.
 	if storedJob.Status == job.StatusRetrying && storedJob.NextAttemptAt != nil &&
 		p.now().Before(*storedJob.NextAttemptAt) {
-		return p.queue.ScheduleRetry(ctx, message, *storedJob.NextAttemptAt)
+		return p.queue.Acknowledge(ctx, message.ID)
 	}
 
 	claimed, err := p.repository.ClaimForExecution(
@@ -225,16 +214,8 @@ func (p *Processor) Process(
 				)
 			}
 
-			if err := p.queue.ScheduleRetry(
-				ctx,
-				message,
-				nextAttemptAt,
-			); err != nil {
-				return fmt.Errorf(
-					"execution failed (%v) and retry scheduling failed: %w",
-					executionErr,
-					err,
-				)
+			if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+				return fmt.Errorf("acknowledge durable retry: %w", err)
 			}
 
 			return fmt.Errorf(
@@ -249,6 +230,7 @@ func (p *Processor) Process(
 			storedJob.ID,
 			attempts,
 			executionErr.Error(),
+			message.ID,
 		); err != nil {
 			return fmt.Errorf(
 				"execution failed (%v) and final status update failed: %w",
@@ -257,17 +239,8 @@ func (p *Processor) Process(
 			)
 		}
 
-		if err := p.queue.MoveToDeadLetter(
-			ctx,
-			message,
-			attempts,
-			executionErr.Error(),
-		); err != nil {
-			return fmt.Errorf(
-				"execution failed (%v) and dead-letter operation failed: %w",
-				executionErr,
-				err,
-			)
+		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+			return fmt.Errorf("acknowledge durable dead-letter event: %w", err)
 		}
 
 		return fmt.Errorf(
