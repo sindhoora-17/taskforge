@@ -26,6 +26,7 @@ type Job struct {
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
 	LastError      *string         `json:"last_error,omitempty"`
+	ExecutionMessageID *string `json:"-"`
 	NextAttemptAt  *time.Time      `json:"next_attempt_at,omitempty"`
 }
 
