@@ -20,6 +20,7 @@ import (
 	"github.com/sindhoora-17/taskforge/internal/outbox"
 	taskqueue "github.com/sindhoora-17/taskforge/internal/queue"
 	"github.com/sindhoora-17/taskforge/internal/repository"
+	"github.com/sindhoora-17/taskforge/internal/telemetry"
 )
 
 type jobRepository interface {
@@ -100,6 +101,9 @@ func main() {
 		outboxDispatcher.Run(dispatcherCtx)
 	}()
 	health := &healthChecks{db: pool, redis: redisQueue}
+	stopMetrics, err := telemetry.Start(os.Getenv("TASKFORGE_METRICS_ADDR"), http.HandlerFunc(handler.prometheusHandler))
+	if err != nil { log.Fatal(err) }
+	defer stopMetrics()
 
 	mux := http.NewServeMux()
 
@@ -112,7 +116,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           secureAPI(mux, security),
+		Handler:           telemetry.Default.HTTP(secureAPI(mux, security)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second,
