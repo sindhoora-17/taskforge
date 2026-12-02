@@ -29,6 +29,7 @@ type Pool struct {
 	consumerPrefix    string
 	concurrency       int
 	heartbeatInterval time.Duration
+	idleMax time.Duration
 }
 
 func NewPool(
@@ -45,6 +46,9 @@ func NewPool(
 		heartbeatInterval: 5 * time.Second,
 	}
 }
+
+// SetIdleBackoff enables nonblocking queue reads with bounded idle polling.
+func (p *Pool) SetIdleBackoff(maxDelay time.Duration) { p.idleMax=maxDelay }
 
 func (p *Pool) Run(ctx context.Context) {
 	p.RunWithDrain(ctx, ctx)
@@ -82,6 +86,7 @@ func (p *Pool) runConsumer(
 	defer log.Printf("Consumer %s stopped", consumerName)
 
 	consecutiveReadFailures := 0
+	idleDelay := time.Second
 
 	for {
 		if ctx.Err() != nil {
@@ -92,6 +97,11 @@ func (p *Pool) runConsumer(
 
 		if errors.Is(err, queue.ErrNoMessage) {
 			consecutiveReadFailures = 0
+			if p.idleMax>0 {
+				timer:=time.NewTimer(idleDelay)
+				select {case <-ctx.Done():timer.Stop();return;case <-timer.C:}
+				idleDelay=min(p.idleMax,idleDelay*2)
+			}
 			continue
 		}
 
@@ -128,6 +138,7 @@ func (p *Pool) runConsumer(
 		}
 
 		consecutiveReadFailures = 0
+		idleDelay=time.Second
 
 		log.Printf(
 			"Consumer %s received job %s (%s)",
