@@ -25,7 +25,7 @@ func TestSecurityMiddleware(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	if w := send("GET", "/health", "", ""); w.Code != 200 { t.Fatal(w.Code) }
+	if w := send("GET", "/health/live", "", ""); w.Code != 200 { t.Fatal(w.Code) }
 	if w := send("GET", "/jobs/1", "", ""); w.Code != 401 { t.Fatal(w.Code) }
 	if w := send("GET", "/metrics", "wrong", ""); w.Code != 401 { t.Fatal(w.Code) }
 	if w := send("GET", "/metrics", key, "https://wrong.test"); w.Code != 403 { t.Fatal(w.Code) }
