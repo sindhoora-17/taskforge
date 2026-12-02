@@ -31,6 +31,7 @@ type jobRepository interface {
 
 type api struct {
 	jobs jobRepository
+	demo bool
 }
 
 func main() {
@@ -49,7 +50,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, databaseURL)
+	demo := os.Getenv("TASKFORGE_DEMO") == "true"
+	dbConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil { log.Fatal("invalid database configuration") }
+	if demo { dbConfig.MaxConns=3; dbConfig.MinConns=0; dbConfig.MaxConnIdleTime=30*time.Second }
+	pool, err := pgxpool.NewWithConfig(ctx, dbConfig)
 	if err != nil {
 		log.Fatalf("failed to create database pool: %v", err)
 	}
@@ -65,7 +70,8 @@ func main() {
 		log.Fatal("REDIS_ADDR is required")
 	}
 
-	redisQueue := taskqueue.NewRedisQueue(redisAddress)
+	redisQueue, err := taskqueue.OpenRedisQueue(redisAddress,demo)
+	if err != nil { log.Fatal(err) }
 
 	defer func() {
 		if err := redisQueue.Close(); err != nil {
@@ -82,15 +88,19 @@ func main() {
 	cancelProbe()
 
 	jobRepository := repository.NewPostgresJobRepository(pool)
+	if demo { jobRepository.EnableDemoBudget() }
 
 	handler := &api{
 		jobs: jobRepository,
+		demo: demo,
 	}
 
+	dispatchInterval := 250*time.Millisecond
+	if demo { dispatchInterval=5*time.Second }
 	outboxDispatcher := outbox.NewDispatcher(
 		pool,
 		redisQueue,
-		250*time.Millisecond,
+		dispatchInterval,
 	)
 
 	dispatcherCtx, cancelDispatcher := context.WithCancel(context.Background())
@@ -114,7 +124,9 @@ func main() {
 	operations := operationsAPI{repo: jobRepository}
 	mux.HandleFunc("GET /workers", operations.workers)
 	mux.HandleFunc("GET /dead-letter", operations.deadLetters)
-	mux.HandleFunc("POST /jobs/{id}/redrive", operations.redrive)
+	if !demo { mux.HandleFunc("POST /jobs/{id}/redrive", operations.redrive) } else {
+		mux.HandleFunc("POST /jobs/{id}/redrive",func(w http.ResponseWriter,r *http.Request){writeJSON(w,403,map[string]string{"error":"redrive is disabled in the public demo"})})
+	}
 	mux.HandleFunc("GET /jobs", history.jobs)
 	mux.HandleFunc("GET /jobs/{id}/events", history.events)
 	mux.HandleFunc("POST /jobs", handler.createJobHandler)
@@ -122,7 +134,7 @@ func main() {
 	mux.HandleFunc("GET /metrics", handler.metricsHandler)
 
 	server := &http.Server{
-		Addr:              ":8080",
+		Addr:              listenAddress(),
 		Handler:           telemetry.Default.HTTP(secureAPI(mux, security)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second,
@@ -259,6 +271,10 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if a.demo {
+		if _,err:=uuid.Parse(key); err!=nil {writeJSON(w,400,map[string]string{"error":"public demo requires a UUID idempotency key"});return}
+		if err:=validateDemoRequest(&request);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return}
+	}
 	now := time.Now().UTC()
 
 	newJob := job.Job{
@@ -274,6 +290,9 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	storedJob, replayed, err := a.jobs.CreateIdempotent(r.Context(), newJob, key)
+	if errors.Is(err, repository.ErrDemoBudget) {
+		writeJSON(w,429,map[string]string{"error":"public demo submission budget exhausted"});return
+	}
 	if errors.Is(err, repository.ErrIdempotencyConflict) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "idempotency key already used for a different request"})
 		return

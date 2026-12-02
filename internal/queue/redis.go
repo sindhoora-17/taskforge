@@ -48,15 +48,31 @@ type RedisQueue struct {
 	group            string
 	retrySet         string
 	deadLetterStream string
+	readBlock time.Duration
 }
 
 func NewRedisQueue(address string) *RedisQueue {
-	client := redis.NewClient(&redis.Options{
-		Addr: address,
-	})
+	return newRedisQueue(&redis.Options{Addr: address}, 5*time.Second)
+}
+
+// OpenRedisQueue supports managed Redis URLs, without logging credentials.
+func OpenRedisQueue(address string, demo bool) (*RedisQueue,error) {
+ options:= &redis.Options{Addr:address}
+ if strings.Contains(address, "://") {
+  parsed,err:=redis.ParseURL(address); if err!=nil{return nil,errors.New("invalid Redis connection URL")}; options=parsed
+ }
+ if demo && options.TLSConfig==nil{return nil,errors.New("hosted demo requires rediss TLS")}
+ block:=5*time.Second
+ if demo {options.PoolSize=4;options.MinIdleConns=0;options.Protocol=2;block=-1}
+ return newRedisQueue(options,block),nil
+}
+
+func newRedisQueue(options *redis.Options, block time.Duration) *RedisQueue {
+ client := redis.NewClient(options)
 
 	return &RedisQueue{
 		client:           client,
+		readBlock: block,
 		stream:           DefaultStream,
 		group:            DefaultConsumerGroup,
 		retrySet:         DefaultRetrySet,
@@ -114,7 +130,7 @@ func (q *RedisQueue) Read(
 		Consumer: consumerName,
 		Streams:  []string{q.stream, ">"},
 		Count:    1,
-		Block:    5 * time.Second,
+		Block:    q.readBlock,
 	}).Result()
 
 	if errors.Is(err, redis.Nil) {

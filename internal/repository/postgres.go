@@ -17,6 +17,7 @@ var ErrExecutionLost = errors.New("execution attempt no longer owns job")
 
 type PostgresJobRepository struct {
 	pool *pgxpool.Pool
+	demo bool
 }
 
 func NewPostgresJobRepository(pool *pgxpool.Pool) *PostgresJobRepository {
@@ -24,6 +25,9 @@ func NewPostgresJobRepository(pool *pgxpool.Pool) *PostgresJobRepository {
 		pool: pool,
 	}
 }
+
+// EnableDemoBudget must be called before serving requests.
+func (r *PostgresJobRepository) EnableDemoBudget() { r.demo=true }
 
 // Create preserves the original unkeyed submission interface.
 func (r *PostgresJobRepository) Create(ctx context.Context, newJob job.Job) error {
@@ -74,6 +78,7 @@ func (r *PostgresJobRepository) CreateIdempotent(
 		if err := tx.Commit(ctx); err != nil { return job.Job{}, false, err }
 		return existing, true, nil
 	}
+	if r.demo { if err:=reserveDemoJob(ctx,tx);err!=nil{return job.Job{},false,err} }
 	if _, err := tx.Exec(ctx, "INSERT INTO job_outbox (job_id) VALUES ($1)", newJob.ID); err != nil {
 		return job.Job{}, false, fmt.Errorf("insert job outbox event: %w", err)
 	}
