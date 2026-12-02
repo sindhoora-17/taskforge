@@ -650,3 +650,20 @@ func TestEarlyRetryDoesNotExecute(t *testing.T) {
 		t.Fatal("early duplicate must be acknowledged without execution")
 	}
 }
+
+func TestRecoveredDuplicateCannotTakeOverActiveMessage(t *testing.T) {
+	active := "active-message"
+	repo := &fakeRepository{storedJob: job.Job{
+		ID: "job-1", Status: job.StatusRunning, Attempts: 1, MaxAttempts: 3,
+		ExecutionMessageID: &active,
+	}}
+	q := &fakeQueue{}
+	exec := &fakeExecutor{}
+	p := NewProcessor(repo, q, exec)
+	if err := p.Process(context.Background(), queue.Message{ID: "duplicate", JobID: "job-1", Recovered: true}); err != nil {
+		t.Fatal(err)
+	}
+	if exec.called || len(repo.updates) != 0 || len(q.acknowledged) != 1 {
+		t.Fatal("recovered duplicate must not take over the active attempt")
+	}
+}
