@@ -38,7 +38,11 @@ func main() {
 		log.Fatal("DATABASE_URL is required")
 	}
 
-	pool, err := pgxpool.New(ctx, databaseURL)
+	demo := os.Getenv("TASKFORGE_DEMO") == "true"
+	dbConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil { log.Fatal("invalid database configuration") }
+	if demo { dbConfig.MaxConns=3; dbConfig.MinConns=0; dbConfig.MaxConnIdleTime=30*time.Second }
+	pool, err := pgxpool.NewWithConfig(ctx, dbConfig)
 	if err != nil {
 		log.Fatalf("failed to create database pool: %v", err)
 	}
@@ -53,7 +57,8 @@ func main() {
 		log.Fatal("REDIS_ADDR is required")
 	}
 
-	redisQueue := queue.NewRedisQueue(redisAddress)
+	redisQueue, err := queue.OpenRedisQueue(redisAddress,demo)
+	if err != nil { log.Fatal(err) }
 
 	defer func() {
 		if err := redisQueue.Close(); err != nil {
@@ -86,6 +91,7 @@ func main() {
 		workerConcurrency = parsedConcurrency
 	}
 
+	if demo { workerConcurrency=1 }
 	telemetry.Default.SetGauge("taskforge_worker_capacity", int64(workerConcurrency+1))
 	stopMetrics, err := telemetry.Start(os.Getenv("TASKFORGE_METRICS_ADDR"), telemetry.Default)
 	if err != nil { log.Fatal(err) }
@@ -108,6 +114,9 @@ func main() {
 		workerConcurrency,
 	)
 
+	if demo { workerPool.SetIdleBackoff(30*time.Second) }
+	recoveryInterval:=5*time.Second
+	if demo { recoveryInterval=60*time.Second }
 	retryScheduler := worker.NewRetryScheduler(
 		redisQueue,
 		250*time.Millisecond,
@@ -119,7 +128,7 @@ func main() {
 		messageProcessor,
 		consumerName+"-recovery",
 		15*time.Second,
-		5*time.Second,
+		recoveryInterval,
 		100,
 	)
 
@@ -133,17 +142,18 @@ func main() {
 	defer cancelExecution()
 	var waitGroup sync.WaitGroup
 
-	waitGroup.Add(3)
+	waitGroup.Add(2)
+	if !demo { waitGroup.Add(1) }
 
 	go func() {
 		defer waitGroup.Done()
 		messageRecovery.RunWithDrain(ctx, executionCtx)
 	}()
 
-	go func() {
+	if !demo { go func() {
 		defer waitGroup.Done()
 		retryScheduler.Run(ctx)
-	}()
+	}() }
 
 	go func() {
 		defer waitGroup.Done()
