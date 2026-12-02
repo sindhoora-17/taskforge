@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "react": "19.1.1",
@@ -21,6 +22,8 @@
     "@vitejs/plugin-react": "4.7.0",
     "typescript": "5.9.2",
     "vite": "6.3.6",
-    "@types/node": "22.15.30"
+    "@types/node": "22.15.30",
+    "@playwright/test": "1.55.0",
+    "@axe-core/playwright": "4.10.2"
   }
 }
