@@ -24,10 +24,11 @@ type MessageProcessor interface {
 }
 
 type Pool struct {
-	queue          QueueReader
-	processor      MessageProcessor
-	consumerPrefix string
-	concurrency    int
+	queue             QueueReader
+	processor         MessageProcessor
+	consumerPrefix    string
+	concurrency       int
+	heartbeatInterval time.Duration
 }
 
 func NewPool(
@@ -37,10 +38,11 @@ func NewPool(
 	concurrency int,
 ) *Pool {
 	return &Pool{
-		queue:          queue,
-		processor:      processor,
-		consumerPrefix: consumerPrefix,
-		concurrency:    concurrency,
+		queue:             queue,
+		processor:         processor,
+		consumerPrefix:    consumerPrefix,
+		concurrency:       concurrency,
+		heartbeatInterval: 5 * time.Second,
 	}
 }
 
@@ -129,7 +131,7 @@ func (p *Pool) runConsumer(
 			message.Type,
 		)
 
-		if err := processWithHeartbeat(ctx, p.queue, p.processor, consumerName, message, 5*time.Second); err != nil {
+		if err := processWithHeartbeat(ctx, p.queue, p.processor, consumerName, message, p.heartbeatInterval); err != nil {
 			log.Printf(
 				"Consumer %s failed job %s: %v",
 				consumerName,
