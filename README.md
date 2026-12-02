@@ -164,7 +164,7 @@ GET /jobs/{id}
 Example:
 
 ```bash
-curl http://localhost:8080/jobs/JOB_ID
+curl -H "Authorization: Bearer $TASKFORGE_API_KEY" http://localhost:8080/jobs/JOB_ID
 ```
 
 ### Operational Metrics
@@ -282,7 +282,7 @@ docker compose up --build -d --scale worker=2
 ```bash
 docker compose ps
 curl http://localhost:8080/health
-curl http://localhost:8080/metrics
+curl -H "Authorization: Bearer $TASKFORGE_API_KEY" http://localhost:8080/metrics
 ```
 
 ### 6. View worker activity
@@ -449,3 +449,12 @@ After applying migration 008, clients may send an optional `Idempotency-Key` hea
 - No key: a new job is created for every accepted request.
 
 Keys are global to the current single-tenant API and retained for the life of the job. PostgreSQL enforces uniqueness across API instances, and the initial outbox event is created in the same transaction as the job. Public deployment requires authentication and an appropriate tenant/key scope; do not treat idempotency keys as credentials.
+
+
+### API security
+
+Before starting the API, generate a local secret using `openssl rand -hex 32` and set TASKFORGE_API_KEY in the untracked .env file. Export it in your shell for the curl examples. The API refuses to start without a key of at least 32 characters. Never commit the secret or embed it in a public frontend bundle.
+
+All routes except GET /health require Authorization: Bearer <key>. The API is single-tenant: anyone with the shared key has access to all jobs. Use HTTPS outside local development. TASKFORGE_ALLOWED_ORIGIN optionally permits one exact browser origin; an unset value denies cross-origin requests. Local Compose ports bind to loopback.
+
+The per-process token buckets default to 120 reads and 10 writes per minute, with bursts up to those capacities; tune using TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT. They are shared across authenticated requests and reset on process restart. They are not distributed quotas or a complete denial-of-service defense. Request bodies are limited to 32 KiB and job payloads to 16 KiB. Supported types and payload fields are validated before persistence. Existing max_attempts (1–10) and timeout_seconds (1–3600) bounds remain. For public demo deployment, use a server-side proxy that keeps the key private and enforces additional visitor quotas and access restrictions.
