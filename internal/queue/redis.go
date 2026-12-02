@@ -468,3 +468,37 @@ func readStringField(
 		return fmt.Sprint(typedValue), nil
 	}
 }
+
+// publishEventScript deduplicates a delivery after an ambiguous network result
+// or a crash between Redis publication and the PostgreSQL commit.
+var publishEventScript = redis.NewScript(`
+	if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then
+		return 0
+	end
+	redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2))
+	redis.call('HSET', KEYS[1], ARGV[1], '1')
+	return 1
+`)
+
+func (q *RedisQueue) PublishEvent(ctx context.Context, event job.OutboxEvent) error {
+	j := event.Job
+	stream := q.stream
+	args := []any{strconv.FormatInt(event.ID, 10),
+		"job_id", j.ID, "type", j.Type, "payload", string(j.Payload),
+		"max_attempts", j.MaxAttempts, "timeout_seconds", j.TimeoutSeconds,
+		"outbox_event_id", event.ID,
+	}
+	switch event.Type {
+	case "enqueue", "retry":
+	case "dead_letter":
+		stream = q.deadLetterStream
+		args = append(args, "attempts", event.Attempt, "last_error", event.Error,
+			"failed_at", j.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			"original_message_id", event.OriginalMessageID)
+	default:
+		return fmt.Errorf("unknown outbox event type %q", event.Type)
+	}
+	_, err := publishEventScript.Run(ctx, q.client,
+		[]string{q.stream + ":published-events", stream}, args...).Int64()
+	return err
+}

@@ -19,10 +19,7 @@ const (
 )
 
 type Publisher interface {
-	Enqueue(
-		ctx context.Context,
-		newJob job.Job,
-	) (string, error)
+	PublishEvent(ctx context.Context, event job.OutboxEvent) error
 }
 
 type Dispatcher struct {
@@ -103,6 +100,10 @@ func (d *Dispatcher) dispatchNext(
 		SELECT
 			outbox.id,
 			outbox.publish_attempts,
+			outbox.event_type,
+			outbox.execution_attempt,
+			COALESCE(outbox.original_message_id, ''),
+			COALESCE(outbox.execution_error, ''),
 			jobs.id::text,
 			jobs.type,
 			jobs.payload,
@@ -132,10 +133,15 @@ ORDER BY
 	var storedJob job.Job
 	var status string
 	var publishAttempts int
+	var event job.OutboxEvent
 
 	err = tx.QueryRow(ctx, query).Scan(
 		&outboxID,
 		&publishAttempts,
+		&event.Type,
+		&event.Attempt,
+		&event.OriginalMessageID,
+		&event.Error,
 		&storedJob.ID,
 		&storedJob.Type,
 		&storedJob.Payload,
@@ -160,7 +166,9 @@ ORDER BY
 
 	storedJob.Status = job.Status(status)
 
-	if _, err := d.publisher.Enqueue(ctx, storedJob); err != nil {
+	event.ID = outboxID
+	event.Job = storedJob
+	if err := d.publisher.PublishEvent(ctx, event); err != nil {
 		nextPublishAttempt := publishAttempts + 1
 
 		nextAttemptAt := d.now().

@@ -23,6 +23,7 @@ type fakeRepository struct {
 	lastError     string
 	nextAttemptAt time.Time
 	claimRejected bool
+	deadLettered []deadLetterRecord
 }
 
 func (f *fakeRepository) GetByID(
@@ -100,8 +101,10 @@ func (f *fakeRepository) MarkFailed(
 	_ context.Context,
 	_ string,
 	attempts int,
-	_ string,
+	lastError string,
+	messageID string,
 ) error {
+	f.deadLettered = append(f.deadLettered, deadLetterRecord{message: queue.Message{ID: messageID}, attempts: attempts, lastError: lastError})
 	f.updates = append(f.updates, statusUpdate{
 		status:   job.StatusFailed,
 		attempts: attempts,
@@ -118,7 +121,6 @@ type deadLetterRecord struct {
 
 type fakeQueue struct {
 	acknowledged []string
-	deadLettered []deadLetterRecord
 }
 
 func (f *fakeQueue) Acknowledge(
@@ -126,33 +128,6 @@ func (f *fakeQueue) Acknowledge(
 	messageID string,
 ) error {
 	f.acknowledged = append(f.acknowledged, messageID)
-	return nil
-}
-
-func (f *fakeQueue) ScheduleRetry(
-	_ context.Context,
-	message queue.Message,
-	_ time.Time,
-) error {
-	f.acknowledged = append(f.acknowledged, message.ID)
-	return nil
-}
-
-func (f *fakeQueue) MoveToDeadLetter(
-	_ context.Context,
-	message queue.Message,
-	attempts int,
-	lastError string,
-) error {
-	f.deadLettered = append(
-		f.deadLettered,
-		deadLetterRecord{
-			message:   message,
-			attempts:  attempts,
-			lastError: lastError,
-		},
-	)
-
 	return nil
 }
 
@@ -319,14 +294,14 @@ func TestProcessorMarksFailedExecution(t *testing.T) {
 		)
 	}
 
-	if len(messageQueue.deadLettered) != 1 {
+	if len(repository.deadLettered) != 1 {
 		t.Fatalf(
 			"expected one dead-lettered message, got %d",
-			len(messageQueue.deadLettered),
+			len(repository.deadLettered),
 		)
 	}
 
-	deadLetter := messageQueue.deadLettered[0]
+	deadLetter := repository.deadLettered[0]
 
 	if deadLetter.message.ID != "message-1" {
 		t.Errorf(
@@ -349,8 +324,8 @@ func TestProcessorMarksFailedExecution(t *testing.T) {
 		)
 	}
 
-	if len(messageQueue.acknowledged) != 0 {
-		t.Error("dead-lettered message should not be acknowledged separately")
+	if len(messageQueue.acknowledged) != 1 {
+		t.Error("durable dead-letter intent should be acknowledged")
 	}
 }
 
@@ -625,17 +600,17 @@ func TestProcessorTimesOutExecution(t *testing.T) {
 		)
 	}
 
-	if len(messageQueue.deadLettered) != 1 {
+	if len(repository.deadLettered) != 1 {
 		t.Fatalf(
 			"expected one dead-letter record, got %d",
-			len(messageQueue.deadLettered),
+			len(repository.deadLettered),
 		)
 	}
 
-	if messageQueue.deadLettered[0].attempts != 1 {
+	if repository.deadLettered[0].attempts != 1 {
 		t.Errorf(
 			"expected one recorded attempt, got %d",
-			messageQueue.deadLettered[0].attempts,
+			repository.deadLettered[0].attempts,
 		)
 	}
 }
@@ -651,7 +626,7 @@ func TestRecoveredFinalAttemptDoesNotExecuteAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exec.called || len(repo.updates) != 1 || repo.updates[0].status != job.StatusFailed ||
-		len(q.deadLettered) != 1 || q.deadLettered[0].attempts != 3 {
+		len(repo.deadLettered) != 1 || repo.deadLettered[0].attempts != 3 {
 		t.Fatalf("expected exhausted attempt to fail without execution: updates=%v", repo.updates)
 	}
 }
@@ -670,6 +645,6 @@ func TestEarlyRetryDoesNotExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exec.called || len(repo.updates) != 0 || len(q.acknowledged) != 1 {
-		t.Fatal("early retry must be rescheduled without execution")
+		t.Fatal("early duplicate must be acknowledged without execution")
 	}
 }

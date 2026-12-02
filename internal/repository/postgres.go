@@ -191,6 +191,7 @@ func (r *PostgresJobRepository) MarkRetrying(
 	nextAttemptAt time.Time,
 ) error {
 	query := `
+		WITH changed AS (
 		UPDATE jobs
 		SET
 			status = 'retrying',
@@ -201,6 +202,10 @@ func (r *PostgresJobRepository) MarkRetrying(
 		WHERE id = $1
 			AND status = 'running'
 			AND attempts = $2
+		RETURNING id
+		)
+		INSERT INTO job_outbox (job_id, event_type, execution_attempt, next_attempt_at)
+		SELECT id, 'retry', $2, $4 FROM changed
 	`
 
 	result, err := r.pool.Exec(
@@ -227,8 +232,10 @@ func (r *PostgresJobRepository) MarkFailed(
 	jobID string,
 	attempts int,
 	lastError string,
+	originalMessageID string,
 ) error {
 	query := `
+		WITH changed AS (
 		UPDATE jobs
 		SET
 			status = 'failed',
@@ -239,6 +246,10 @@ func (r *PostgresJobRepository) MarkFailed(
 		WHERE id = $1
 			AND status = 'running'
 			AND attempts = $2
+		RETURNING id
+		)
+		INSERT INTO job_outbox (job_id, event_type, execution_attempt, next_attempt_at, original_message_id, execution_error)
+		SELECT id, 'dead_letter', $2, NOW(), $4, $3 FROM changed
 	`
 
 	result, err := r.pool.Exec(
@@ -247,6 +258,7 @@ func (r *PostgresJobRepository) MarkFailed(
 		jobID,
 		attempts,
 		lastError,
+		originalMessageID,
 	)
 	if err != nil {
 		return err

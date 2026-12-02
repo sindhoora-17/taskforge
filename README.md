@@ -32,7 +32,7 @@ The platform implements retries, execution timeouts, crash recovery, dead-letter
 ### Reliability
 
 - Automatic retries with exponential backoff
-- Redis sorted-set scheduling for delayed retries
+- PostgreSQL-backed durable scheduling for delayed retries (legacy Redis schedules are drained during upgrades)
 - Persistent retry errors and next-attempt timestamps
 - Worker heartbeats for long-running jobs
 - Automatic recovery of stale messages after worker crashes
@@ -44,6 +44,8 @@ The platform implements retries, execution timeouts, crash recovery, dead-letter
 ### Transactional Outbox
 
 - Atomic creation of jobs and outbox events in PostgreSQL
+- Atomic persistence of retry and dead-letter delivery events
+- Redis publication deduplication by stable outbox event ID
 - Background outbox dispatcher
 - PostgreSQL row locking with `FOR UPDATE SKIP LOCKED`
 - Persistent exponential backoff for publishing failures
@@ -432,3 +434,6 @@ taskforge/
 - Authentication and per-client quotas
 
 [![CI](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml)
+### Durable delivery upgrade
+
+Migration 006 extends the outbox to include enqueue, retry and dead-letter events. New retry events are published directly to the job stream when their PostgreSQL due time arrives. Stop old API and worker processes before applying the migration and starting the updated binaries; mixed-version operation is not supported. Existing retrying jobs are backfilled, while historical failed jobs are not replayed automatically. The legacy Redis retry scheduler remains available to drain existing entries. Redis publication deduplication assumes the Redis data and its publication-marker hash are retained; it does not guarantee exactly-once executor side effects. Marker retention and recovery ownership hardening are follow-up work.
