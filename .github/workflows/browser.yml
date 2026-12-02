@@ -1,0 +1,71 @@
+name: Browser review
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    # Pin a supported OS for Playwright 1.55 browser dependencies.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: taskforge-test-browser
+      POSTGRES_USER: taskforge
+      POSTGRES_PASSWORD: taskforge_test_only
+      POSTGRES_DB: taskforge
+      POSTGRES_PORT: 15432
+      REDIS_PORT: 16379
+      API_PORT: 8080
+      WORKER_CONCURRENCY: 4
+      TASKFORGE_READ_LIMIT: 10000
+      TASKFORGE_WRITE_LIMIT: 10000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate ephemeral API key
+        run: |
+          key=$(openssl rand -hex 32)
+          echo "::add-mask::$key"
+          echo "TASKFORGE_API_KEY=$key" >> "$GITHUB_ENV"
+      - name: Start dependencies and apply migrations
+        run: |
+          docker compose up -d --wait postgres redis
+          for file in migrations/*.up.sql; do
+            docker compose exec -T postgres psql -U taskforge -d taskforge -v ON_ERROR_STOP=1 < "$file"
+          done
+          docker compose up -d --build api worker
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health/ready; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Install frontend and Chromium
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Run browser tests
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Collect browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskforge-browser-screenshots
+          path: frontend/visual-review/
+          retention-days: 7
+      - name: Collect test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskforge-browser-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+      - name: Clean up
+        if: always()
+        run: docker compose down -v --remove-orphans

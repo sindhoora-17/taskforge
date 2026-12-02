@@ -92,6 +92,8 @@ func main() {
 	defer stopMetrics()
 
 	jobRepository := repository.NewPostgresJobRepository(pool)
+	registryDone := startRegistry(ctx, jobRepository, consumerName, workerConcurrency+1)
+	defer registryDone()
 	jobExecutor := executor.New("output")
 
 	messageProcessor := worker.NewProcessor(

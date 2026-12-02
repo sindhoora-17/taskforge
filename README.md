@@ -492,3 +492,25 @@ The workflow then runs the same fixed workload (200 report jobs, 10 virtual user
 To reproduce locally, use a disposable project name beginning taskforge-test-, distinct unused POSTGRES_PORT, REDIS_PORT and API_PORT values, a generated API key and a fresh database. Start postgres and redis with docker compose up -d --wait postgres redis, apply migrations in lexical order, and start api and worker with docker compose up -d --build api worker. Export BASE_URL matching API_PORT and set TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT to 10000 for this test environment. Run python3 scripts/system_test.py. **This script stops and kills containers and must not be pointed at an existing development or production stack.** Clean up only the disposable project with docker compose down -v.
 
 Benchmark numbers previously recorded in this README are historical baseline measurements, not results for the updated architecture. New numbers must come from completed workflow artifacts; no improvement is assumed before measurement.
+
+
+### TaskForge console (local development)
+
+Apply migration 009 before starting the upgraded API and worker. The migration records actual future job status/attempt changes using a transactional PostgreSQL trigger. It does not fabricate historical events for older jobs. The authenticated GET /jobs endpoint accepts status, q, limit and cursor; GET /jobs/{id}/events returns recorded lifecycle transitions.
+
+With the local API running on port 8080, enter frontend/, install dependencies with npm install, and launch npm run dev with TASKFORGE_API_KEY set in the server environment or frontend/.env.local. The loopback-only Vite proxy injects the secret server-side. Do not prefix the key with VITE_ or deploy the development proxy publicly. The production build needs an explicitly secured same-origin backend proxy, visitor quotas and access controls before public hosting.
+
+The console includes overview, filtered job history, job details with recorded events, submission playground and dependency health. It uses real API data and five-second polling. No sample metrics are substituted on errors. Individual worker inventory, redrive and historical time-series charts are deferred; Grafana remains the detailed monitoring interface.
+
+### Browser review
+
+The Browser review workflow starts an isolated Compose stack and Chromium, submits real test jobs, captures five console pages at desktop/tablet/mobile sizes, checks page overflow and WCAG A/AA rules with axe, and exercises retry history, filtering and search. Screenshots and Playwright reports are retained as Actions artifacts for seven days. Automated accessibility checks do not replace manual review. For local testing, use a disposable backend with an exported TASKFORGE_API_KEY, install frontend dependencies and Chromium (`npx playwright install chromium`), then run `npm run test:e2e` in frontend/. The suite writes real test jobs; do not point it at production.
+
+
+### Worker inventory and dead-letter operations
+
+Apply migration 010 before upgrading the API and worker. Workers report process-level capacity, active execution count and heartbeat every five seconds through PostgreSQL. The dashboard shows recent processes (up to 200, last 24 hours), marks missing heartbeats offline after 15 seconds, and excludes offline, stopped and draining processes from online utilization. Capacity includes a recovery slot. These are sampled process-level metrics, not proof of Redis connectivity or individual job ownership. Older registry rows are not automatically deleted.
+
+Authenticated GET /workers exposes the inventory. GET /dead-letter uses cursor pagination over terminal failed jobs, with delivery status from the durable outbox (pending, published or unrecorded for legacy failures). POST /jobs/{id}/redrive accepts only failed jobs and atomically creates a fresh queued job with identical input, timeout and maximum attempts, an original-job reference and an enqueue outbox event. Each source has at most one direct child; concurrent or repeated requests return that child. Replaying a failed replay creates the next link in the chain. The original failure and dead-letter stream record remain intact. Redrive does not guarantee successful execution and is restricted to the trusted local operator console until public demo security is implemented.
+
+Browser review now captures seven pages across three viewport sizes and checks redrive behavior, including source preservation and duplicate request handling.

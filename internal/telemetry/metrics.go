@@ -94,3 +94,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	r.Write(w)
 }
+
+func (r *Registry) Gauge(name string) int64 {
+ r.mu.Lock(); defer r.mu.Unlock(); return r.gauges[name]
+}

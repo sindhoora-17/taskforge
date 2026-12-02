@@ -110,6 +110,13 @@ func main() {
 	mux.HandleFunc("GET /health", health.status)
 	mux.HandleFunc("GET /health/live", health.live)
 	mux.HandleFunc("GET /health/ready", health.ready)
+	history := historyAPI{repo: jobRepository}
+	operations := operationsAPI{repo: jobRepository}
+	mux.HandleFunc("GET /workers", operations.workers)
+	mux.HandleFunc("GET /dead-letter", operations.deadLetters)
+	mux.HandleFunc("POST /jobs/{id}/redrive", operations.redrive)
+	mux.HandleFunc("GET /jobs", history.jobs)
+	mux.HandleFunc("GET /jobs/{id}/events", history.events)
 	mux.HandleFunc("POST /jobs", handler.createJobHandler)
 	mux.HandleFunc("GET /jobs/{id}", handler.getJobHandler)
 	mux.HandleFunc("GET /metrics", handler.metricsHandler)
