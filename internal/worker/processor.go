@@ -139,6 +139,24 @@ func (p *Processor) Process(
 		return nil
 	}
 
+	// A crashed final attempt must become terminal without another execution.
+	if storedJob.Attempts >= storedJob.MaxAttempts {
+		if storedJob.Status != job.StatusRunning || !message.Recovered {
+			return fmt.Errorf("job %s has exhausted its attempt budget", storedJob.ID)
+		}
+		reason := "execution attempt exhausted after worker recovery"
+		if err := p.repository.MarkFailed(ctx, storedJob.ID, storedJob.Attempts, reason); err != nil {
+			return fmt.Errorf("mark exhausted recovered job: %w", err)
+		}
+		return p.queue.MoveToDeadLetter(ctx, message, storedJob.Attempts, reason)
+	}
+
+	// Preserve a retry's due time if an earlier duplicate is recovered.
+	if storedJob.Status == job.StatusRetrying && storedJob.NextAttemptAt != nil &&
+		p.now().Before(*storedJob.NextAttemptAt) {
+		return p.queue.ScheduleRetry(ctx, message, *storedJob.NextAttemptAt)
+	}
+
 	claimed, err := p.repository.ClaimForExecution(
 		ctx,
 		storedJob.ID,
@@ -150,6 +168,9 @@ func (p *Processor) Process(
 	}
 
 	if !claimed {
+		if message.Recovered {
+			return fmt.Errorf("recovered job claim rejected: %s", storedJob.ID)
+		}
 		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
 			return fmt.Errorf("acknowledge unclaimed message: %w", err)
 		}

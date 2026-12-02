@@ -193,6 +193,7 @@ func TestProcessorCompletesJob(t *testing.T) {
 			Payload:  json.RawMessage(`{"report_name":"test"}`),
 			Status:   job.StatusQueued,
 			Attempts: 0,
+			MaxAttempts: 3,
 		},
 	}
 
@@ -636,5 +637,39 @@ func TestProcessorTimesOutExecution(t *testing.T) {
 			"expected one recorded attempt, got %d",
 			messageQueue.deadLettered[0].attempts,
 		)
+	}
+}
+
+func TestRecoveredFinalAttemptDoesNotExecuteAgain(t *testing.T) {
+	repo := &fakeRepository{storedJob: job.Job{
+		ID: "job-1", Status: job.StatusRunning, Attempts: 3, MaxAttempts: 3,
+	}}
+	q := &fakeQueue{}
+	exec := &fakeExecutor{}
+	p := NewProcessor(repo, q, exec)
+	if err := p.Process(context.Background(), queue.Message{ID: "msg", JobID: "job-1", Recovered: true}); err != nil {
+		t.Fatal(err)
+	}
+	if exec.called || len(repo.updates) != 1 || repo.updates[0].status != job.StatusFailed ||
+		len(q.deadLettered) != 1 || q.deadLettered[0].attempts != 3 {
+		t.Fatalf("expected exhausted attempt to fail without execution: updates=%v", repo.updates)
+	}
+}
+
+func TestEarlyRetryDoesNotExecute(t *testing.T) {
+	now := time.Now()
+	due := now.Add(time.Minute)
+	repo := &fakeRepository{storedJob: job.Job{
+		ID: "job-1", Status: job.StatusRetrying, Attempts: 1, MaxAttempts: 3, NextAttemptAt: &due,
+	}}
+	q := &fakeQueue{}
+	exec := &fakeExecutor{}
+	p := NewProcessor(repo, q, exec)
+	p.now = func() time.Time { return now }
+	if err := p.Process(context.Background(), queue.Message{ID: "msg", JobID: "job-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if exec.called || len(repo.updates) != 0 || len(q.acknowledged) != 1 {
+		t.Fatal("early retry must be rescheduled without execution")
 	}
 }

@@ -12,6 +12,7 @@ import (
 )
 
 var ErrJobNotFound = errors.New("job not found")
+var ErrExecutionLost = errors.New("execution attempt no longer owns job")
 
 type PostgresJobRepository struct {
 	pool *pgxpool.Pool
@@ -160,6 +161,8 @@ func (r *PostgresJobRepository) UpdateStatus(
 			END,
 			updated_at = NOW()
 		WHERE id = $1
+			AND status = 'running'
+			AND attempts = $3
 	`
 
 	result, err := r.pool.Exec(
@@ -174,7 +177,7 @@ func (r *PostgresJobRepository) UpdateStatus(
 	}
 
 	if result.RowsAffected() == 0 {
-		return ErrJobNotFound
+		return ErrExecutionLost
 	}
 
 	return nil
@@ -196,6 +199,8 @@ func (r *PostgresJobRepository) MarkRetrying(
 			next_attempt_at = $4,
 			updated_at = NOW()
 		WHERE id = $1
+			AND status = 'running'
+			AND attempts = $2
 	`
 
 	result, err := r.pool.Exec(
@@ -211,7 +216,7 @@ func (r *PostgresJobRepository) MarkRetrying(
 	}
 
 	if result.RowsAffected() == 0 {
-		return ErrJobNotFound
+		return ErrExecutionLost
 	}
 
 	return nil
@@ -232,6 +237,8 @@ func (r *PostgresJobRepository) MarkFailed(
 			next_attempt_at = NULL,
 			updated_at = NOW()
 		WHERE id = $1
+			AND status = 'running'
+			AND attempts = $2
 	`
 
 	result, err := r.pool.Exec(
@@ -246,7 +253,7 @@ func (r *PostgresJobRepository) MarkFailed(
 	}
 
 	if result.RowsAffected() == 0 {
-		return ErrJobNotFound
+		return ErrExecutionLost
 	}
 
 	return nil
@@ -268,6 +275,8 @@ func (r *PostgresJobRepository) ClaimForExecution(
 		WHERE id = $1
 			AND status = $2
 			AND attempts = $3
+			AND attempts < max_attempts
+			AND (status <> 'retrying' OR next_attempt_at <= NOW())
 	`
 
 	result, err := r.pool.Exec(
