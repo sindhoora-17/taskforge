@@ -45,8 +45,19 @@ for(const [device,width,height] of [['desktop',1440,1000],['tablet',834,1112],['
     ] as const){
       await page.goto(path);
       await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
-      await expect(page.getByText(ready,{exact:true}).first()).toBeVisible();
-      if(name==='overview') await expect(page.locator('tbody tr').first()).toBeVisible();
+      await expect(page.getByText(ready,{exact:true}).filter({visible:true}).first()).toBeVisible();
+      if(name==='overview'||name==='jobs'){
+        const compact=width<=900;
+        await expect(page.locator(compact?'.mobile-jobs li':'tbody tr').first()).toBeVisible();
+        if(compact){
+          await expect(page.locator('.desktop-jobs')).toBeHidden();
+          await expect(page.locator('.mobile-jobs .status').first()).toBeVisible();
+          await expect(page.locator('.mobile-jobs .job-card-meta').first()).toContainText('Attempts');
+          expect(await page.locator('.mobile-jobs').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+        }
+      }
+      if(name==='playground') await expect(page.getByRole('heading',{name:'Expected behavior'})).toBeVisible();
+      if(name==='health') await expect(page.getByRole('heading',{name:'Delivery backlog'})).toBeVisible();
       if(name==='detail') await expect(page.locator('.timeline li').first()).toBeVisible();
       if(name==='health') await expect(page.locator('main .status').first()).toHaveText('healthy');
       await inspect(page,device+'-'+name);
@@ -70,4 +81,18 @@ test('submit a job and inspect actual retry history',async({page})=>{
   await page.getByLabel('Search jobs').fill('no-such-job-'+randomUUID());
   await page.getByRole('button',{name:'Search',exact:true}).click();
   await expect(page.getByText('No jobs match this view.')).toBeVisible();
+});
+
+test('mobile job navigation and playground prediction',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/jobs');
+  await expect(page.locator('.mobile-jobs li').first()).toBeVisible();
+  await page.locator('.mobile-jobs li a').first().click();
+  await expect(page).toHaveURL(/\/jobs\/[a-f0-9-]+$/);
+  await expect(page.getByRole('heading',{name:'Execution history'})).toBeVisible();
+  await page.getByRole('navigation').getByRole('link',{name:'Playground'}).click();
+  await page.getByLabel('Job type').selectOption('flaky_task');
+  await page.getByLabel('Failures before success').fill('3');
+  await page.getByLabel('Maximum attempts').fill('1');
+  await expect(page.getByText('The job exhausts its attempt budget and is marked failed.')).toBeVisible();
 });
