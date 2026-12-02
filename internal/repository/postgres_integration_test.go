@@ -41,7 +41,7 @@ func TestExecutionFencing(t *testing.T) {
 	}()
 	claim := func(status job.Status, attempts int, want bool) {
 		t.Helper()
-		got, err := repo.ClaimForExecution(ctx, id, status, attempts)
+		got, err := repo.ClaimForExecution(ctx, id, status, attempts, "message-1")
 		if err != nil || got != want {
 			t.Fatalf("claim %s/%d = %v, %v; want %v", status, attempts, got, err, want)
 		}

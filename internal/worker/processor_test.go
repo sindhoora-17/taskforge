@@ -42,6 +42,7 @@ func (f *fakeRepository) ClaimForExecution(
 	_ string,
 	expectedStatus job.Status,
 	expectedAttempts int,
+	_ string,
 ) (bool, error) {
 	if f.claimRejected {
 		return false, nil
@@ -126,6 +127,7 @@ type fakeQueue struct {
 func (f *fakeQueue) Acknowledge(
 	_ context.Context,
 	messageID string,
+	_ string,
 ) error {
 	f.acknowledged = append(f.acknowledged, messageID)
 	return nil
@@ -646,5 +648,22 @@ func TestEarlyRetryDoesNotExecute(t *testing.T) {
 	}
 	if exec.called || len(repo.updates) != 0 || len(q.acknowledged) != 1 {
 		t.Fatal("early duplicate must be acknowledged without execution")
+	}
+}
+
+func TestRecoveredDuplicateCannotTakeOverActiveMessage(t *testing.T) {
+	active := "active-message"
+	repo := &fakeRepository{storedJob: job.Job{
+		ID: "job-1", Status: job.StatusRunning, Attempts: 1, MaxAttempts: 3,
+		ExecutionMessageID: &active,
+	}}
+	q := &fakeQueue{}
+	exec := &fakeExecutor{}
+	p := NewProcessor(repo, q, exec)
+	if err := p.Process(context.Background(), queue.Message{ID: "duplicate", JobID: "job-1", Recovered: true}); err != nil {
+		t.Fatal(err)
+	}
+	if exec.called || len(repo.updates) != 0 || len(q.acknowledged) != 1 {
+		t.Fatal("recovered duplicate must not take over the active attempt")
 	}
 }

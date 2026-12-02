@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/sindhoora-17/taskforge/internal/job"
 )
 
@@ -55,7 +56,10 @@ func TestRefreshPendingPreservesOwnership(t *testing.T) {
 	if err := q.RefreshPending(ctx, "worker-b", id); err != nil {
 		t.Fatalf("new owner should retain ownership: %v", err)
 	}
-	if err := q.Acknowledge(ctx, id); err != nil {
+	if err := q.Acknowledge(ctx, id, "worker-a"); !errors.Is(err, ErrPendingOwnershipLost) {
+		t.Fatalf("stale acknowledgement must fail: %v", err)
+	}
+	if err := q.Acknowledge(ctx, id, "worker-b"); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.RefreshPending(ctx, "worker-b", id); !errors.Is(err, ErrPendingOwnershipLost) {
@@ -89,4 +93,28 @@ func TestPublishEventIsIdempotent(t *testing.T) {
 		got, err := q.client.XLen(ctx, stream).Result()
 		if err != nil || got != want { t.Fatalf("stream %s: got %d, %v; want %d", stream, got, err, want) }
 	}
+}
+
+func TestMalformedMessageQuarantine(t *testing.T) {
+	address := os.Getenv("TASKFORGE_TEST_REDIS_ADDR")
+	if address == "" { t.Skip("set TASKFORGE_TEST_REDIS_ADDR") }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	q := NewRedisQueue(address)
+	defer q.Close()
+	q.stream = "taskforge:test:" + uuid.NewString()
+	defer q.client.Del(context.Background(), q.stream, q.stream+":quarantine")
+	if err := q.CreateConsumerGroup(ctx); err != nil { t.Fatal(err) }
+	badID, err := q.client.XAdd(ctx, &redis.XAddArgs{Stream: q.stream, Values: map[string]any{"payload":"secret"}}).Result()
+	if err != nil { t.Fatal(err) }
+	if _, err := q.Read(ctx, "consumer-a"); !errors.Is(err, ErrNoMessage) { t.Fatalf("expected quarantined message: %v", err) }
+	entries, err := q.client.XRange(ctx, q.stream+":quarantine", "-", "+").Result()
+	if err != nil || len(entries) != 1 || entries[0].Values["original_message_id"] != badID { t.Fatalf("quarantine: %v %v", entries, err) }
+	if _, exists := entries[0].Values["payload"]; exists { t.Fatal("raw payload leaked") }
+	pending, err := q.client.XPending(ctx, q.stream, q.group).Result()
+	if err != nil || pending.Count != 0 { t.Fatalf("pending: %v %v", pending, err) }
+	id, err := q.Enqueue(ctx, job.Job{ID: uuid.NewString(), Type: "slow_task", Payload: []byte("{}"), MaxAttempts: 3, TimeoutSeconds: 30})
+	if err != nil { t.Fatal(err) }
+	msg, err := q.Read(ctx, "consumer-a")
+	if err != nil || msg.ID != id || msg.Consumer != "consumer-a" { t.Fatalf("valid message: %v %v", msg, err) }
 }

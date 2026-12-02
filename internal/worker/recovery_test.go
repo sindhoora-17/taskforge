@@ -99,9 +99,9 @@ func TestRecoveryProcessesClaimedMessage(t *testing.T) {
 		)
 	}
 
-	if recoveryQueue.count != 100 {
+	if recoveryQueue.count != 1 {
 		t.Fatalf(
-			"expected batch size 100, got %d",
+			"expected batch size 1, got %d",
 			recoveryQueue.count,
 		)
 	}

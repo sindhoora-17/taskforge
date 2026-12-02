@@ -30,7 +30,6 @@ type Recovery struct {
 	consumerName string
 	minIdle      time.Duration
 	interval     time.Duration
-	batchSize    int64
 }
 
 func NewRecovery(
@@ -39,7 +38,7 @@ func NewRecovery(
 	consumerName string,
 	minIdle time.Duration,
 	interval time.Duration,
-	batchSize int64,
+	_ int64,
 ) *Recovery {
 	return &Recovery{
 		queue:        queue,
@@ -47,7 +46,6 @@ func NewRecovery(
 		consumerName: consumerName,
 		minIdle:      minIdle,
 		interval:     interval,
-		batchSize:    batchSize,
 	}
 }
 
@@ -87,7 +85,7 @@ func (r *Recovery) recover(
 		r.consumerName,
 		r.minIdle,
 		*cursor,
-		r.batchSize,
+		1,
 	)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -97,7 +95,7 @@ func (r *Recovery) recover(
 			)
 		}
 
-		return
+		if len(messages) == 0 { return }
 	}
 
 	*cursor = nextCursor

@@ -28,6 +28,7 @@ type Repository interface {
 		jobID string,
 		expectedStatus job.Status,
 		expectedAttempts int,
+		messageID string,
 	) (bool, error)
 
 	UpdateStatus(
@@ -58,8 +59,8 @@ type MessageQueue interface {
 	Acknowledge(
 		ctx context.Context,
 		messageID string,
+		consumer string,
 	) error
-
 }
 
 type Executor interface {
@@ -113,15 +114,16 @@ func (p *Processor) Process(
 
 	if storedJob.Status == job.StatusCompleted ||
 		storedJob.Status == job.StatusFailed {
-		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge terminal job: %w", err)
 		}
 
 		return nil
 	}
 
-	if storedJob.Status == job.StatusRunning && !message.Recovered {
-		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+	if storedJob.Status == job.StatusRunning && (!message.Recovered ||
+		(storedJob.ExecutionMessageID != nil && *storedJob.ExecutionMessageID != message.ID)) {
+		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge duplicate message: %w", err)
 		}
 
@@ -137,13 +139,13 @@ func (p *Processor) Process(
 		if err := p.repository.MarkFailed(ctx, storedJob.ID, storedJob.Attempts, reason, message.ID); err != nil {
 			return fmt.Errorf("mark exhausted recovered job: %w", err)
 		}
-		return p.queue.Acknowledge(ctx, message.ID)
+		return p.queue.Acknowledge(ctx, message.ID, message.Consumer)
 	}
 
 	// The durable outbox owns the retry schedule; discard early duplicates.
 	if storedJob.Status == job.StatusRetrying && storedJob.NextAttemptAt != nil &&
 		p.now().Before(*storedJob.NextAttemptAt) {
-		return p.queue.Acknowledge(ctx, message.ID)
+		return p.queue.Acknowledge(ctx, message.ID, message.Consumer)
 	}
 
 	claimed, err := p.repository.ClaimForExecution(
@@ -151,6 +153,7 @@ func (p *Processor) Process(
 		storedJob.ID,
 		storedJob.Status,
 		storedJob.Attempts,
+		message.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("claim job for execution: %w", err)
@@ -160,7 +163,7 @@ func (p *Processor) Process(
 		if message.Recovered {
 			return fmt.Errorf("recovered job claim rejected: %s", storedJob.ID)
 		}
-		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge unclaimed message: %w", err)
 		}
 
@@ -214,7 +217,7 @@ func (p *Processor) Process(
 				)
 			}
 
-			if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+			if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 				return fmt.Errorf("acknowledge durable retry: %w", err)
 			}
 
@@ -239,7 +242,7 @@ func (p *Processor) Process(
 			)
 		}
 
-		if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge durable dead-letter event: %w", err)
 		}
 
@@ -259,7 +262,7 @@ func (p *Processor) Process(
 		return fmt.Errorf("mark job as completed: %w", err)
 	}
 
-	if err := p.queue.Acknowledge(ctx, message.ID); err != nil {
+	if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 		return fmt.Errorf("acknowledge message: %w", err)
 	}
 

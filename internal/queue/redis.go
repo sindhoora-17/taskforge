@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/google/uuid"
 	"github.com/sindhoora-17/taskforge/internal/job"
 )
 
@@ -29,6 +30,7 @@ type Message struct {
 	Payload        json.RawMessage `json:"payload"`
 	MaxAttempts    int             `json:"max_attempts"`
 	TimeoutSeconds int             `json:"timeout_seconds"`
+	Consumer       string          `json:"-"`
 	Recovered      bool            `json:"-"`
 }
 
@@ -127,7 +129,16 @@ func (q *RedisQueue) Read(
 		return Message{}, ErrNoMessage
 	}
 
-	return parseStreamMessage(streams[0].Messages[0])
+	raw := streams[0].Messages[0]
+	message, err := parseStreamMessage(raw)
+	if err != nil {
+		if quarantineErr := q.quarantine(ctx, consumerName, raw.ID, err.Error()); quarantineErr != nil {
+			return Message{}, quarantineErr
+		}
+		return Message{}, ErrNoMessage
+	}
+	message.Consumer = consumerName
+	return message, nil
 }
 
 func (q *RedisQueue) ClaimStale(
@@ -162,12 +173,12 @@ func (q *RedisQueue) ClaimStale(
 	for _, streamMessage := range streamMessages {
 		message, err := parseStreamMessage(streamMessage)
 		if err != nil {
-			return nil, nextStart, fmt.Errorf(
-				"parse claimed message %s: %w",
-				streamMessage.ID,
-				err,
-			)
+			if quarantineErr := q.quarantine(ctx, consumerName, streamMessage.ID, err.Error()); quarantineErr != nil {
+				return messages, nextStart, quarantineErr
+			}
+			continue
 		}
+		message.Consumer = consumerName
 
 		message.Recovered = true
 		messages = append(messages, message)
@@ -176,16 +187,37 @@ func (q *RedisQueue) ClaimStale(
 	return messages, nextStart, nil
 }
 
-func (q *RedisQueue) Acknowledge(
-	ctx context.Context,
-	messageID string,
-) error {
-	return q.client.XAck(
-		ctx,
-		q.stream,
-		q.group,
-		messageID,
-	).Err()
+var acknowledgeOwnedScript = redis.NewScript(`
+	local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+	if #pending == 0 then return 0 end
+	if pending[1][2] ~= ARGV[2] then return -1 end
+	return redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+`)
+
+func (q *RedisQueue) Acknowledge(ctx context.Context, messageID, consumer string) error {
+	count, err := acknowledgeOwnedScript.Run(ctx, q.client, []string{q.stream},
+		q.group, consumer, messageID).Int64()
+	if err != nil { return err }
+	if count < 0 { return ErrPendingOwnershipLost }
+	return nil
+}
+
+// Quarantine only messages still owned by this consumer. Do not copy raw payloads
+// into diagnostic records, since they may contain sensitive data.
+var quarantineScript = redis.NewScript(`
+	local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+	if #pending == 0 then return 0 end
+	if pending[1][2] ~= ARGV[2] then return -1 end
+	redis.call('XADD', KEYS[2], '*', 'original_message_id', ARGV[3], 'reason', ARGV[4])
+	return redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+`)
+
+func (q *RedisQueue) quarantine(ctx context.Context, consumer, messageID, reason string) error {
+	count, err := quarantineScript.Run(ctx, q.client, []string{q.stream, q.stream+":quarantine"},
+		q.group, consumer, messageID, reason).Int64()
+	if err != nil { return err }
+	if count < 0 { return ErrPendingOwnershipLost }
+	return nil
 }
 
 // ErrPendingOwnershipLost means the message is gone or belongs to another consumer.
@@ -375,6 +407,10 @@ func parseStreamMessage(
 		return Message{}, err
 	}
 
+	if _, err := uuid.Parse(jobID); err != nil {
+		return Message{}, errors.New("invalid job_id")
+	}
+
 	jobType, err := readStringField(
 		streamMessage.Values,
 		"type",
@@ -406,11 +442,8 @@ func parseStreamMessage(
 	}
 
 	maxAttempts, err := strconv.Atoi(maxAttemptsValue)
-	if err != nil {
-		return Message{}, fmt.Errorf(
-			"invalid max_attempts value: %w",
-			err,
-		)
+	if err != nil || maxAttempts < 1 || maxAttempts > 10 {
+		return Message{}, errors.New("invalid max_attempts value")
 	}
 
 	timeoutSeconds := 30

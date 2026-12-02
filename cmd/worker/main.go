@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	"github.com/sindhoora-17/taskforge/internal/executor"
@@ -72,7 +73,7 @@ func main() {
 		log.Fatalf("failed to determine hostname: %v", err)
 	}
 
-	consumerName := fmt.Sprintf("%s-%d", hostname, os.Getpid())
+	consumerName := fmt.Sprintf("%s-%d-%s", hostname, os.Getpid(), uuid.NewString())
 	workerConcurrency := 4
 
 	if configuredConcurrency := os.Getenv("WORKER_CONCURRENCY"); configuredConcurrency != "" {
