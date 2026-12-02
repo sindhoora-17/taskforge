@@ -275,6 +275,8 @@ func (r *PostgresJobRepository) ClaimForExecution(
 		WHERE id = $1
 			AND status = $2
 			AND attempts = $3
+			AND attempts < max_attempts
+			AND (status <> 'retrying' OR next_attempt_at <= NOW())
 	`
 
 	result, err := r.pool.Exec(
