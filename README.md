@@ -1,527 +1,264 @@
 # TaskForge
-[![CI](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml)
 
-TaskForge is a distributed background job execution platform written in Go. It accepts jobs through an HTTP API, stores job state in PostgreSQL, publishes work through Redis Streams, and executes jobs across concurrent, horizontally scalable worker processes.
+A distributed background job execution system built in Go, with a React operations console. TaskForge accepts jobs over HTTP, persists their lifecycle in PostgreSQL and distributes execution through Redis Streams consumer groups.
 
-The platform implements retries, execution timeouts, crash recovery, dead-letter handling, transactional outbox delivery, atomic job claiming, and operational metrics.
+**[Live demo](https://taskforge-bay.vercel.app/)** · **[System reliability tests](https://github.com/sindhoora-17/taskforge/actions/workflows/system.yml)** · **[Browser tests](https://github.com/sindhoora-17/taskforge/actions/workflows/browser.yml)**
 
-> **Project status:** TaskForge v1 is operational end to end and ready for local deployment through Docker Compose.
+[![Backend CI](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml)
+[![Frontend](https://github.com/sindhoora-17/taskforge/actions/workflows/frontend.yml/badge.svg)](https://github.com/sindhoora-17/taskforge/actions/workflows/frontend.yml/badge.svg)
 
-## Features
+## Try the live demo
 
-### Job Management
+Open the [operations console](https://taskforge-bay.vercel.app/) and use the Playground to submit a report generation job, simulate transient failures or run a slow task. Follow the job's execution history, inspect worker heartbeats and explore terminal failures in Dead letters.
 
-- HTTP API for submitting and retrieving jobs
-- UUID-based job identifiers
-- PostgreSQL-backed job state
-- Configurable maximum attempts
-- Per-job execution timeouts
-- Job lifecycle tracking: `queued`, `running`, `retrying`, `completed`, and `failed`
-- Input validation and structured JSON errors
-
-### Distributed Execution
-
-- Redis Streams job queue
-- Redis consumer-group processing
-- Concurrent Go worker pools
-- Horizontal worker scaling with Docker Compose
-- Distribution across multiple worker processes
-- Atomic PostgreSQL job claiming using compare-and-set updates
-- Duplicate-execution protection for at-least-once queue delivery
-
-### Reliability
-
-- Automatic retries with exponential backoff
-- PostgreSQL-backed durable scheduling for delayed retries (legacy Redis schedules are drained during upgrades)
-- Persistent retry errors and next-attempt timestamps
-- Worker heartbeats for long-running jobs
-- Automatic recovery of stale messages after worker crashes
-- Dead-letter stream for jobs that exhaust their attempts
-- Dead-letter metadata including attempts, errors, and original message IDs
-- Exponential worker backoff during Redis outages
-- Automatic recovery when Redis becomes available again
-
-### Transactional Outbox
-
-- Atomic creation of jobs and outbox events in PostgreSQL
-- Atomic persistence of retry and dead-letter delivery events
-- Redis publication deduplication by stable outbox event ID
-- Background outbox dispatcher
-- PostgreSQL row locking with `FOR UPDATE SKIP LOCKED`
-- Persistent exponential backoff for publishing failures
-- Automatic delivery after Redis outage recovery
-- API job acceptance without requiring Redis to be available
-
-### Operations and Testing
-
-- Health-check endpoint
-- Database-backed operational metrics endpoint
-- Versioned SQL migrations
-- Unit tests for API handlers, executors, workers, retries, heartbeats, recovery, timeouts, and duplicate claiming
-- End-to-end k6 load test
-- Multi-stage Docker builds
-- Docker Compose development environment
+The console reads real persisted job state rather than mock data. The hosted environment runs on Vercel, Render, Neon and Upstash free tiers. Cold starts and adaptive polling can delay requests and execution. Use synthetic inputs only; this is a shared public demonstration, not a private workload service.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    C[Client] --> A[HTTP API]
-    A -->|Job and outbox transaction| P[(PostgreSQL)]
-    P --> O[Outbox Dispatcher]
-    O --> R[(Redis Streams)]
-    R --> W[Concurrent Workers]
-    W --> P
-    W --> S[Retry Sorted Set]
-    S --> R
-    W --> D[Dead-letter Stream]
+    UI[React console] --> Proxy[Server-side API proxy]
+    Proxy --> API[Go HTTP API]
+    API -->|Atomic job and outbox insert| PG[(PostgreSQL)]
+    PG --> Dispatcher[Outbox dispatcher]
+    Dispatcher -->|Deduplicated publish| Redis[(Redis job stream)]
+    Redis -->|Consumer group| W1[Worker process A]
+    Redis -->|Consumer group| W2[Worker process B]
+    W1 -->|Claim and fenced state transitions| PG
+    W2 -->|Claim and fenced state transitions| PG
+    W1 -. Heartbeats and acknowledgements .-> Redis
+    W2 -. Heartbeats and acknowledgements .-> Redis
+    Dispatcher --> DLQ[(Redis dead-letter stream)]
+    API -->|Queries and operational metrics| PG
 ```
 
-The API does not publish directly to Redis. It commits the job and an outbox event in one PostgreSQL transaction. The dispatcher later publishes that event to Redis and records successful delivery.
+PostgreSQL owns job state and delivery intent. Redis distributes work, but is not the authoritative job database. The API and workers are independently runnable processes; the local Compose stack supports multiple worker replicas. The hosted demo combines one API and one worker process in a single Render container to stay within free-tier resource limits.
 
-Workers consume messages through a Redis consumer group. Before execution, each worker atomically claims the corresponding PostgreSQL job. This prevents multiple workers from executing duplicate messages concurrently.
+### Execution lifecycle
 
-## Reliability Model
+1. The API validates the request and atomically inserts a job and an enqueue outbox event.
+2. A dispatcher selects due events with `FOR UPDATE SKIP LOCKED` and publishes them through a Redis Lua operation that deduplicates stable outbox event IDs.
+3. A worker receives the stream message and atomically claims the job in PostgreSQL before invoking the executor.
+4. The worker refreshes pending-message ownership while executing. Completion, retry and terminal failure updates are fenced by execution attempt; stale workers cannot overwrite a newer attempt.
+5. On failure, retry state and its scheduled outbox event are committed together. The dispatcher publishes the retry when due. When the attempt budget is exhausted, terminal state and a dead-letter event are persisted together.
+6. The worker acknowledges the consumed message after the durable transition. Recovery scans reclaim stale pending messages after crashes.
 
-TaskForge uses **at-least-once message delivery** with duplicate-execution protection.
-
-- PostgreSQL is the source of truth for job state.
-- Redis Streams distributes work across consumers.
-- Atomic compare-and-set updates allow only one worker to claim a job state.
-- Heartbeats keep active long-running messages from being incorrectly reclaimed.
-- Stale pending messages are claimed when a worker crashes.
-- Failed jobs retry with exponential backoff.
-- Exhausted jobs are moved to a dead-letter stream.
-- The transactional outbox prevents jobs from being lost when Redis is unavailable.
-
-Executors must respect Go context cancellation for execution timeouts to stop work cooperatively.
-
-## API
-
-### Health Check
-
-```http
-GET /health
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> running
+    running --> completed
+    running --> retrying
+    retrying --> running
+    running --> failed
+    completed --> [*]
+    failed --> [*]
 ```
 
-Example response:
+## Reliability and design decisions
 
-```json
-{
-  "service": "taskforge-api",
-  "status": "healthy"
-}
-```
+| Problem | Implementation |
+| --- | --- |
+| Redis unavailable during submission | Transactional outbox retains delivery intent in PostgreSQL; dispatcher retries publication. |
+| Duplicate HTTP submissions | PostgreSQL unique idempotency key, atomic job creation and conflict detection. |
+| Duplicate stream messages | Atomic job claiming, execution-message association and attempt fencing. |
+| Worker crash or stale ownership | Redis pending-message recovery, ownership-checked heartbeats and bounded attempt budgets. |
+| Transient executor errors | Exponential retry backoff with durable due times. |
+| Permanent errors | Terminal failure state and durable dead-letter delivery; local operators can redrive as a new job. |
+| Process termination | Bounded graceful drain; unfinished pending work remains recoverable. |
+| Operational visibility | Persisted job events, worker registry, API health, outbox backlog and Prometheus metrics. |
 
-### Submit a Job
+**Delivery semantics:** TaskForge provides at-least-once delivery with duplicate-execution protection, not exactly-once executor side effects. A crash after an external effect but before completion is committed may cause that effect to be repeated. Executors should use idempotent side effects and respect Go context cancellation. Redis publication deduplication depends on retained stream and marker data.
 
-```http
-POST /jobs
-Content-Type: application/json
-```
+### Operations console
 
-Example request:
+| Page | Function |
+| --- | --- |
+| Overview | Job counts, completion rate, recent jobs and dependency health |
+| Jobs | Status filtering, search, cursor pagination and persisted execution timelines |
+| Playground | Real job submission with request preview and idempotency keys |
+| Workers | Process heartbeats, execution capacity and active executions |
+| Dead letters | Terminal errors, delivery state and local-only redrive |
+| System health | Dependency connectivity and delivery backlog |
 
-```json
-{
-  "type": "generate_report",
-  "payload": {
-    "report_name": "monthly-sales"
-  },
-  "max_attempts": 3,
-  "timeout_seconds": 30
-}
-```
+Local monitoring also includes a provisioned Grafana dashboard and Prometheus metrics for HTTP latency, execution attempts, retries, capacity and outbox delivery.
 
-`max_attempts` defaults to `3` and must be between `1` and `10`.
+## Performance and validation
 
-`timeout_seconds` defaults to `30` and must be between `1` and `3600`.
+### Reproducible CI benchmark
 
-Example response:
+Measured on December 2, 2026 in [system reliability run 46835578945](https://github.com/sindhoora-17/taskforge/actions/runs/46835578945), using Docker Compose on a GitHub Actions runner. Each configuration runs 200 report jobs with 10 k6 virtual users and four normal consumers plus a recovery slot per worker replica.
 
-```json
-{
-  "id": "f6cb76fe-7fcf-48fd-b2fe-7661a84503e0",
-  "type": "generate_report",
-  "payload": {
-    "report_name": "monthly-sales"
-  },
-  "status": "queued",
-  "attempts": 0,
-  "max_attempts": 3,
-  "timeout_seconds": 30,
-  "created_at": "2026-09-03T03:54:39Z",
-  "updated_at": "2026-09-03T03:54:39Z"
-}
-```
+| Metric | 1 worker replica | 2 worker replicas |
+| --- | ---: | ---: |
+| Completed jobs | 200/200 | 200/200 |
+| Completion throughput | 38.30 jobs/s | 45.04 jobs/s |
+| Mean completion latency | 247.49 ms | 215.64 ms |
+| Median completion latency | 210 ms | 204 ms |
+| p95 completion latency | 308 ms | 408 ms |
+| HTTP failure rate | 0% | 0% |
 
-### Retrieve a Job
+Two replicas increased observed throughput by approximately 17.6%, while p95 latency increased in this run. These are short, fixed-workload measurements of the full submission-to-observed-completion path, including polling, not isolated executor benchmarks or a production capacity guarantee. API limits were raised for the isolated test. The workflow saves machine-readable k6 summaries and diagnostics as artifacts.
 
-```http
-GET /jobs/{id}
-```
+### Hosted smoke tests
 
-Example:
+The initial cloud deployment was tested with actual submissions on December 2, 2026:
+
+| Scenario | Observed outcome |
+| --- | --- |
+| Report generation | Completed on attempt 1; 17.15 s turnaround |
+| Two simulated transient failures | Completed on attempt 3; 25.77 s turnaround |
+| Exhausted attempt budget | Failed on attempt 1; dead-letter event published |
+| Identical idempotency-key replay | HTTP 200, same job ID, no new job |
+| Unauthenticated backend request | HTTP 401 |
+| Public redrive attempt | HTTP 403 |
+
+The hosted timings include deliberate resource-saving polling and are not comparable to the local CI benchmark. Browser acceptance was also manually checked for job navigation, filtering, history, worker monitoring, dead letters, health and submission.
+
+### Automated tests
+
+- **Backend CI:** Go unit tests and PostgreSQL/Redis integration tests.
+- **System reliability:** concurrent duplicate submissions, conflicting idempotency keys, API restart during Redis downtime, eventual delivery, retry and dead-letter handling, worker SIGKILL recovery and SIGTERM drain.
+- **Frontend:** TypeScript build, proxy allowlist tests and public-demo build.
+- **Browser review:** Playwright against a disposable real backend, retry history, filtering, redrive behavior, responsive layouts and automated axe accessibility checks.
+
+The browser workflow captures screenshots at desktop, tablet and mobile viewport sizes. Automated accessibility checks are not a full accessibility audit.
+
+## Run locally
+
+Requires Docker with Compose, OpenSSL and Node.js (22 recommended for the frontend). Go 1.27 is required only for running Go tooling outside Docker.
+
+Clone the repository:
 
 ```bash
-curl -H "Authorization: Bearer $TASKFORGE_API_KEY" http://localhost:8080/jobs/JOB_ID
-```
-
-### Operational Metrics
-
-```http
-GET /metrics
-```
-
-Example response:
-
-```json
-{
-  "total": 1281,
-  "queued": 1,
-  "running": 0,
-  "retrying": 0,
-  "completed": 1277,
-  "failed": 3,
-  "pending_outbox": 0
-}
-```
-
-Metrics are calculated from PostgreSQL and report the current persisted state of the platform.
-
-## Demonstration Job Types
-
-### `generate_report`
-
-Generates a JSON report in the worker's output directory.
-
-```json
-{
-  "type": "generate_report",
-  "payload": {
-    "report_name": "monthly-sales"
-  }
-}
-```
-
-### `flaky_task`
-
-Simulates transient failures to demonstrate retry behavior.
-
-```json
-{
-  "type": "flaky_task",
-  "payload": {
-    "failures_before_success": 2
-  },
-  "max_attempts": 3
-}
-```
-
-### `slow_task`
-
-Simulates long-running work and supports context cancellation.
-
-```json
-{
-  "type": "slow_task",
-  "payload": {
-    "duration_ms": 10000
-  },
-  "max_attempts": 2,
-  "timeout_seconds": 1
-}
-```
-
-This example times out after one second, retries once, and then moves to the dead-letter stream.
-
-## Run Locally
-
-### Requirements
-
-- Docker Desktop
-- Docker Compose
-- Go 1.27 or later, if running services outside Docker
-
-### 1. Configure the environment
-
-```bash
+git clone https://github.com/sindhoora-17/taskforge.git
+cd taskforge
 cp .env.example .env
+export TASKFORGE_API_KEY="$(openssl rand -hex 32)"
 ```
 
-### 2. Start PostgreSQL and Redis
+Keep the API key in this terminal or save it in the untracked `.env` file for later sessions. Never commit it.
+
+Start the dependencies and apply migrations to a **fresh database**:
 
 ```bash
-docker compose up -d postgres redis
-```
-
-### 3. Apply migrations
-
-For a new database, apply all migrations in order:
-
-```bash
+docker compose up -d --wait postgres redis
 for migration in migrations/*.up.sql; do
   docker compose exec -T postgres psql \
-    -v ON_ERROR_STOP=1 \
-    -U taskforge \
-    -d taskforge \
-    < "$migration"
+    --single-transaction -v ON_ERROR_STOP=1 \
+    -U taskforge -d taskforge < "$migration" || break
 done
 ```
 
-For an existing database, apply only migrations that have not already been applied.
+Verify that every migration succeeded before continuing. For an existing database, apply only outstanding migrations in order with the old API and workers stopped; the repository does not provide an automatic migration ledger.
 
-### 4. Start the API and workers
-
-```bash
-docker compose up --build -d --scale worker=2
-```
-
-### 5. Verify the deployment
+Start the backend with two worker replicas:
 
 ```bash
-docker compose ps
-curl http://localhost:8080/health
-curl -H "Authorization: Bearer $TASKFORGE_API_KEY" http://localhost:8080/metrics
+docker compose up -d --build --scale worker=2 api worker
+curl http://localhost:8080/health/live
+curl -H "Authorization: Bearer $TASKFORGE_API_KEY" \
+  http://localhost:8080/health
 ```
 
-### 6. View worker activity
+Start the console from the same shell:
 
 ```bash
-docker compose logs -f worker
+cd frontend
+npm install
+npm run dev
 ```
 
-### 7. Stop the deployment
+Open the loopback URL printed by Vite (normally http://localhost:5173). Its development proxy injects the API key server-side. Keep it local; it is not the production proxy.
+
+From the repository root, optionally enable monitoring:
 
 ```bash
-docker compose down
+docker compose --profile monitoring up -d
 ```
 
-Named PostgreSQL and Redis volumes are preserved by this command.
+Prometheus: http://localhost:9090. Grafana: http://localhost:3000 (default local credentials `admin` / `local-dev-only`; override with `GRAFANA_ADMIN_PASSWORD` before first startup). Monitoring listeners are for trusted local networks only.
 
-## Scale Workers
+Stop the stack with `docker compose --profile monitoring down`. Named data volumes are preserved.
 
-Start four worker processes:
+## API
+
+All routes except the liveness and readiness probes require `Authorization: Bearer <key>`.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| GET | `/health/live` | Process liveness |
+| GET | `/health/ready` | Database readiness |
+| GET | `/health` | Dependency health |
+| POST | `/jobs` | Create job |
+| GET | `/jobs` | List jobs; supports status, q, limit and cursor |
+| GET | `/jobs/{id}` | Job state |
+| GET | `/jobs/{id}/events` | Recorded execution history |
+| GET | `/metrics` | Database-backed operational counts |
+| GET | `/workers` | Worker inventory |
+| GET | `/dead-letter` | Failed jobs and delivery status |
+| POST | `/jobs/{id}/redrive` | Local operator replay |
+
+Submit a job that succeeds after two transient failures:
 
 ```bash
-docker compose up -d --scale worker=4
+curl -i -X POST http://localhost:8080/jobs \
+  -H "Authorization: Bearer $TASKFORGE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"type":"flaky_task","payload":{"failures_before_success":2},"max_attempts":3,"timeout_seconds":30}'
 ```
 
-Each worker process runs a configurable concurrent consumer pool.
+A new submission returns HTTP 202 and a job ID. Reusing the same key with equivalent inputs returns HTTP 200 and the existing job's current state; different inputs return HTTP 409. Save the generated key if testing replay. Idempotency keys are optional locally, required in the hosted demo and are not authentication credentials.
 
-## Inspect Redis State
+Supported job types:
 
-Check pending consumer-group messages:
+| Type | Payload example |
+| --- | --- |
+| `generate_report` | `{"report_name":"monthly-sales"}` |
+| `flaky_task` | `{"failures_before_success":2}` |
+| `slow_task` | `{"duration_ms":3000}` |
 
-```bash
-docker compose exec redis redis-cli \
-  XPENDING taskforge:jobs taskforge-workers
-```
+The report executor writes a JSON file in the worker output directory. The public console demonstrates execution state rather than providing durable file downloads. Timeouts rely on cooperative executor cancellation.
 
-Inspect scheduled retries:
+## Hosted deployment
 
-```bash
-docker compose exec redis redis-cli \
-  ZRANGE taskforge:retries 0 -1 WITHSCORES
-```
+| Service | Responsibility |
+| --- | --- |
+| Vercel | React build and allowlisted server-side API proxy |
+| Render | Go API and worker in a Docker container |
+| Neon | PostgreSQL job state, outbox and execution history |
+| Upstash | TLS Redis Streams and consumer coordination |
 
-Inspect the newest dead-lettered job:
+Use dedicated synthetic-data services and apply migrations 001–011 to the hosted database before first startup.
 
-```bash
-docker compose exec redis redis-cli \
-  XREVRANGE taskforge:dead-letter + - COUNT 1
-```
+Render configuration: `DATABASE_URL` (TLS-enabled PostgreSQL URL), `REDIS_ADDR` (authenticated `rediss://` URL), `TASKFORGE_API_KEY`, `TASKFORGE_DEMO=true`, `WORKER_CONCURRENCY=1`, `TASKFORGE_READ_LIMIT=120`, `TASKFORGE_WRITE_LIMIT=2`. The Docker launcher runs both processes. Configure the health probe at `/health/live`.
 
-## Run Tests
+Vercel root directory: `frontend`. Set `VITE_PUBLIC_DEMO=true`, `TASKFORGE_BACKEND_URL` to the backend HTTPS origin, `TASKFORGE_PUBLIC_ORIGIN` to the exact frontend HTTPS origin and `TASKFORGE_API_KEY` to the same secret as Render. Never prefix the API key with `VITE_`. The proxy uses a fixed backend destination, route allowlist and write-origin validation.
 
-Run the complete test suite:
+### Limits and trade-offs
 
-```bash
-go test ./...
-```
+- Hosted mode uses adaptive worker polling (up to 30 seconds idle), five-second outbox dispatch, 60-second recovery scans and small database pools to reduce provider usage.
+- Public submissions use UUID idempotency keys, at most three attempts, a maximum 30-second timeout and synthetic inputs. Slow tasks are limited to five seconds; redrive is disabled.
+- A durable lifetime cap of 500 new jobs limits demo growth; idempotent replays do not consume the cap. There is no automatic reset.
+- API rate limits are shared per process, not per visitor or globally distributed. Origin validation is not authentication. Shared demo data is public and visitors can exhaust the available quota.
+- Free services may sleep, throttle or become unavailable. The submission cap does not guarantee zero provider cost; monitor usage and avoid enabling paid overages.
+- Hosted execution has one worker process, not a multi-region or highly available deployment. Cloud crash recovery has not been exhaustively tested.
+- Job history, worker registry and Redis deduplication markers have no automatic retention policy. Multi-tenant authorization, distributed quotas and durable external side-effect idempotency are outside the current scope.
 
-Display individual test results:
-
-```bash
-go test -v ./...
-```
-
-Run only worker tests:
-
-```bash
-go test -v ./internal/worker
-```
-
-## Load Testing
-
-The k6 test submits jobs and polls their status until completion, measuring the full API-to-worker pipeline.
-
-Run it without installing k6 locally:
-
-```bash
-docker run --rm -i \
-  -e BASE_URL=http://host.docker.internal:8080 \
-  grafana/k6 run - \
-  < loadtest/jobs.js
-```
-
-### Local Benchmark
-
-Configuration:
-
-- 2 worker processes
-- 4 concurrent consumers per worker
-- 10 k6 virtual users
-- 30-second test
-- Local Docker Desktop environment
-
-Results:
-
-| Metric | Result |
-|---|---:|
-| Completed jobs | 1,246 |
-| Completion throughput | 41.26 jobs/second |
-| Average end-to-end completion | 241.97 ms |
-| Median end-to-end completion | 219 ms |
-| p90 end-to-end completion | 329 ms |
-| p95 end-to-end completion | 336 ms |
-| Maximum end-to-end completion | 532 ms |
-| HTTP request failure rate | 0% |
-| Successful checks | 100% |
-| Pending Redis messages after test | 0 |
-
-Results depend on the host machine and Docker resource allocation.
-
-## Project Structure
+## Repository layout
 
 ```text
-taskforge/
-├── cmd/
-│   ├── api/
-│   └── worker/
-├── internal/
-│   ├── executor/
-│   ├── job/
-│   ├── outbox/
-│   ├── queue/
-│   ├── repository/
-│   └── worker/
-├── loadtest/
-├── migrations/
-├── Dockerfile
-├── docker-compose.yml
-└── README.md
+cmd/                 API and worker entry points
+internal/            Job model, repository, outbox, queue and execution logic
+frontend/            React console and Vercel proxy
+migrations/          Versioned PostgreSQL schema changes
+monitoring/          Prometheus and Grafana configuration
+loadtest/            k6 workload
+scripts/             Hosted launcher and system failure-injection tests
+.github/workflows/   Backend, frontend, reliability and browser CI
 ```
 
-## Technology Stack
+Run `go test ./...` from the root for Go tests. Run `npm run build` and `node --test tests/proxy.test.mjs` from `frontend/` for frontend checks. See the [system workflow](.github/workflows/system.yml) for the reproducible benchmark and failure-injection setup. Run destructive system and browser tests only against disposable local stacks, never against the public demo.
 
-- Go
-- PostgreSQL
-- Redis Streams
-- pgx
-- Docker
-- Docker Compose
-- k6
-
-## Future Improvements
-
-- Scheduled jobs
-- Priority queues
-- Job cancellation
-- Prometheus metrics
-- OpenTelemetry distributed tracing
-- PostgreSQL and Redis integration-test containers
-- Authentication and per-client quotas
-
-[![CI](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml/badge.svg)](https://github.com/sindhoora-17/taskforge/actions/workflows/ci.yml)
-### Durable delivery upgrade
-
-Migration 006 extends the outbox to include enqueue, retry and dead-letter events. New retry events are published directly to the job stream when their PostgreSQL due time arrives. Stop old API and worker processes before applying the migration and starting the updated binaries; mixed-version operation is not supported. Existing retrying jobs are backfilled, while historical failed jobs are not replayed automatically. The legacy Redis retry scheduler remains available to drain existing entries. Redis publication deduplication assumes the Redis data and its publication-marker hash are retained; it does not guarantee exactly-once executor side effects. Marker retention and recovery ownership hardening are follow-up work.
-
-
-### Idempotent job submission
-
-After applying migration 008, clients may send an optional `Idempotency-Key` header with POST /jobs. Use a unique key per logical submission (for example, a UUID). The key must contain 1–128 printable ASCII characters without spaces or commas.
-
-- New submission: HTTP 202 with a Location header.
-- Same key and equivalent type, JSON payload, max_attempts and timeout_seconds: HTTP 200 with the existing job's **current** state, Location and Idempotency-Replayed: true.
-- Same key with different inputs: HTTP 409.
-- No key: a new job is created for every accepted request.
-
-Keys are global to the current single-tenant API and retained for the life of the job. PostgreSQL enforces uniqueness across API instances, and the initial outbox event is created in the same transaction as the job. Public deployment requires authentication and an appropriate tenant/key scope; do not treat idempotency keys as credentials.
-
-
-### API security
-
-Before starting the API, generate a local secret using `openssl rand -hex 32` and set TASKFORGE_API_KEY in the untracked .env file. Export it in your shell for the curl examples. The API refuses to start without a key of at least 32 characters. Never commit the secret or embed it in a public frontend bundle.
-
-All routes except GET /health require Authorization: Bearer <key>. The API is single-tenant: anyone with the shared key has access to all jobs. Use HTTPS outside local development. TASKFORGE_ALLOWED_ORIGIN optionally permits one exact browser origin; an unset value denies cross-origin requests. Local Compose ports bind to loopback.
-
-The per-process token buckets default to 120 reads and 10 writes per minute, with bursts up to those capacities; tune using TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT. They are shared across authenticated requests and reset on process restart. They are not distributed quotas or a complete denial-of-service defense. Request bodies are limited to 32 KiB and job payloads to 16 KiB. Supported types and payload fields are validated before persistence. Existing max_attempts (1–10) and timeout_seconds (1–3600) bounds remain. For public demo deployment, use a server-side proxy that keeps the key private and enforces additional visitor quotas and access restrictions.
-
-
-### Health and shutdown
-
-- GET /health/live: process liveness, no authentication required.
-- GET /health/ready: PostgreSQL readiness, no authentication required; returns 503 while draining or when PostgreSQL is unavailable.
-- GET /health: authenticated dependency status. Redis failure reports degraded (HTTP 200) while PostgreSQL remains available; database failure reports HTTP 503.
-- Public probes share a separate per-process rate limiter.
-- The API can start with Redis unavailable and continues accepting durable submissions into PostgreSQL. Redis delivery resumes through the dispatcher when connectivity returns.
-- On SIGTERM or interrupt, the API allows up to 20 seconds for active HTTP requests, then cancels the dispatcher and waits up to another 5 seconds.
-- Workers stop reading and reclaiming messages, maintain active heartbeats and allow up to 25 seconds for accepted work to finish. After that they cancel execution, allowing another 5 seconds before forced termination. Unfinished pending messages are recoverable; an interrupted attempt still counts against the execution budget.
-- Compose provides 30-second API and 40-second worker stop grace periods. Dependency probes are connectivity checks, not guarantees that migrations or every downstream operation are working.
-
-
-### Local observability (optional)
-
-Run `docker compose --profile monitoring up -d --build` after configuring your local API key and applying migrations. Prometheus is available at http://localhost:9090 and Grafana at http://localhost:3000 (admin / local-dev-only by default; set GRAFANA_ADMIN_PASSWORD before first startup to override). Both ports bind to loopback. The TaskForge Operations dashboard is provisioned automatically.
-
-API and worker processes expose Prometheus text metrics on a separate internal listener configured by TASKFORGE_METRICS_ADDR. Leave this variable unset outside local monitoring unless a trusted scraper can reach it; never expose this unauthenticated listener publicly. The existing authenticated JSON /metrics endpoint is unchanged. Prometheus discovers scaled workers via Docker DNS.
-
-Metrics include HTTP request count/errors/latency, claimed execution attempts, completed/failed transitions, retry transitions, active execution capacity, outbox publication errors/age and PostgreSQL job-state counts. Queued jobs are a database backlog gauge, not Redis stream length. Outbox age includes scheduled retry delay. Counters reset on restart, histograms approximate percentiles, and idle series may be absent until first observation. The metrics registry uses the Prometheus text format without an additional Go dependency. No job IDs, API keys or payloads are exported.
-
-Prometheus storage is limited to seven days or approximately 512 MB. The monitoring profile uses no cloud services. It is not a production alerting setup.
-
-
-### System reliability and performance validation
-
-The System reliability workflow builds a disposable Compose stack, applies every migration, generates an ephemeral API key, and runs real HTTP and container-level tests. It checks concurrent duplicate submissions, conflicting idempotency keys, API restart during Redis downtime, eventual delivery, retries, dead-letter publication, SIGKILL recovery and SIGTERM drain.
-
-The workflow then runs the same fixed workload (200 report jobs, 10 virtual users, four execution slots plus one recovery slot per replica) with one and two worker replicas. It stores k6 JSON summaries and Compose diagnostics as GitHub Actions artifacts. The benchmark intentionally raises API rate limits in the isolated environment; do not copy those settings to a public deployment. Completion latency is submission-to-observed-completion, including polling delay. Throughput is measured from completed jobs, not simply accepted requests. Shared-iteration results compare the full API/dispatcher/worker system, not isolated executor capacity; scaling may be limited by the API or database.
-
-To reproduce locally, use a disposable project name beginning taskforge-test-, distinct unused POSTGRES_PORT, REDIS_PORT and API_PORT values, a generated API key and a fresh database. Start postgres and redis with docker compose up -d --wait postgres redis, apply migrations in lexical order, and start api and worker with docker compose up -d --build api worker. Export BASE_URL matching API_PORT and set TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT to 10000 for this test environment. Run python3 scripts/system_test.py. **This script stops and kills containers and must not be pointed at an existing development or production stack.** Clean up only the disposable project with docker compose down -v.
-
-Benchmark numbers previously recorded in this README are historical baseline measurements, not results for the updated architecture. New numbers must come from completed workflow artifacts; no improvement is assumed before measurement.
-
-
-### TaskForge console (local development)
-
-Apply migration 009 before starting the upgraded API and worker. The migration records actual future job status/attempt changes using a transactional PostgreSQL trigger. It does not fabricate historical events for older jobs. The authenticated GET /jobs endpoint accepts status, q, limit and cursor; GET /jobs/{id}/events returns recorded lifecycle transitions.
-
-With the local API running on port 8080, enter frontend/, install dependencies with npm install, and launch npm run dev with TASKFORGE_API_KEY set in the server environment or frontend/.env.local. The loopback-only Vite proxy injects the secret server-side. Do not prefix the key with VITE_ or deploy the development proxy publicly. The production build needs an explicitly secured same-origin backend proxy, visitor quotas and access controls before public hosting.
-
-The console includes overview, filtered job history, job details with recorded events, submission playground and dependency health. It uses real API data and five-second polling. No sample metrics are substituted on errors. Individual worker inventory, redrive and historical time-series charts are deferred; Grafana remains the detailed monitoring interface.
-
-### Browser review
-
-The Browser review workflow starts an isolated Compose stack and Chromium, submits real test jobs, captures five console pages at desktop/tablet/mobile sizes, checks page overflow and WCAG A/AA rules with axe, and exercises retry history, filtering and search. Screenshots and Playwright reports are retained as Actions artifacts for seven days. Automated accessibility checks do not replace manual review. For local testing, use a disposable backend with an exported TASKFORGE_API_KEY, install frontend dependencies and Chromium (`npx playwright install chromium`), then run `npm run test:e2e` in frontend/. The suite writes real test jobs; do not point it at production.
-
-
-### Worker inventory and dead-letter operations
-
-Apply migration 010 before upgrading the API and worker. Workers report process-level capacity, active execution count and heartbeat every five seconds through PostgreSQL. The dashboard shows recent processes (up to 200, last 24 hours), marks missing heartbeats offline after 15 seconds, and excludes offline, stopped and draining processes from online utilization. Capacity includes a recovery slot. These are sampled process-level metrics, not proof of Redis connectivity or individual job ownership. Older registry rows are not automatically deleted.
-
-Authenticated GET /workers exposes the inventory. GET /dead-letter uses cursor pagination over terminal failed jobs, with delivery status from the durable outbox (pending, published or unrecorded for legacy failures). POST /jobs/{id}/redrive accepts only failed jobs and atomically creates a fresh queued job with identical input, timeout and maximum attempts, an original-job reference and an enqueue outbox event. Each source has at most one direct child; concurrent or repeated requests return that child. Replaying a failed replay creates the next link in the chain. The original failure and dead-letter stream record remain intact. Redrive does not guarantee successful execution and is restricted to the trusted local operator console until public demo security is implemented.
-
-Browser review now captures seven pages across three viewport sizes and checks redrive behavior, including source preservation and duplicate request handling.
-
-
-### Free hosted portfolio demo (deployment preparation)
-
-Use a **new dedicated synthetic-data database and Redis instance**, never the local operator database. Apply migrations 001–011 before starting the hosted container. Set DATABASE_URL to a TLS-enabled PostgreSQL URL, REDIS_ADDR to the authenticated rediss:// URL, TASKFORGE_API_KEY to a generated secret, and PORT to the platform port. The default Docker command launches API and worker together with TASKFORGE_DEMO=true; local Compose continues to use explicit API/worker commands.
-
-Hosted mode uses one normal consumer plus recovery, nonblocking Redis reads with up to 30-second idle backoff, 60-second recovery scans, five-second outbox dispatch and small database pools. Legacy retry promotion is disabled for the fresh hosted database. Use separate free services and monitor real usage; the polling and health checks can keep database compute active while the service is awake. Render sleep/cold starts can delay jobs and requests.
-
-Public submissions require UUID idempotency keys, at most three attempts, a timeout at most 30 seconds, at most three simulated failures, slow jobs up to five seconds and a fixed synthetic report name. A durable lifetime cap of 500 new submissions prevents unlimited job growth; replay of an existing idempotency key does not consume the cap. Redrive is disabled in public mode. No automatic quota reset or deletion is configured. The cap is not a guarantee of free provider usage; do not enable paid overages.
-
-For Vercel use frontend/ as the root and configure VITE_PUBLIC_DEMO=true, TASKFORGE_BACKEND_URL (fixed HTTPS origin), TASKFORGE_API_KEY (same secret as backend), TASKFORGE_PUBLIC_ORIGIN (exact public frontend HTTPS origin). Never prefix secrets with VITE_. The server function only forwards allowlisted routes and checks write origins. Shared demo data is public; no private payloads. The proxy is not per-visitor authentication and malicious clients can exhaust global quotas. Managed Redis Streams/Lua compatibility and live platform routing need verification before opening the public demo.
+**Stack:** Go · PostgreSQL · Redis Streams · pgx · React · TypeScript · TanStack Query · Vite · Docker Compose · Prometheus · Grafana · k6 · Playwright · GitHub Actions
