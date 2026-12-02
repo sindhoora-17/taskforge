@@ -5,3 +5,17 @@ h1,h2,p{margin:0}h1{font-size:28px;line-height:1.25;letter-spacing:-.7px;font-we
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metric:nth-child(2){border-right:0}.metric:nth-child(-n+2){border-bottom:1px solid var(--border)}.overview-grid{grid-template-columns:1fr;gap:0}}
 @media(max-width:700px){.shell{display:block}aside{position:static;height:auto;padding:15px;border-right:0;border-bottom:1px solid var(--border)}.workspace,.sidebar-footer{display:none}nav{display:flex;flex-wrap:wrap;margin-top:15px;gap:4px}nav a{font-size:12px;padding:8px;gap:6px}nav a svg{width:14px}main{padding:24px 16px}.page-header{align-items:flex-start;flex-wrap:wrap;margin-bottom:20px}.page-header h1{font-size:24px}.metric{padding:16px}.metric strong{font-size:23px}.filters{flex-wrap:wrap;padding:12px}.filters input{flex-basis:100%}.panel{padding:16px}.timeline time{margin-left:0}.pagination{padding:12px}th,td{padding:11px 12px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+
+/* Compact layouts preserve the same visual hierarchy across viewport sizes. */
+.mobile-jobs{display:none;list-style:none;margin:0;padding:0}
+.mobile-jobs li{padding:14px 16px;border-top:1px solid var(--border);min-width:0}
+.job-card-heading,.job-card-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.job-card-heading a{font-size:13px;overflow-wrap:anywhere}.job-card-meta{margin-top:9px;color:var(--muted);font-size:12px}
+.mobile-jobs time{display:block;color:var(--muted);font-size:12px;margin-top:6px}
+.timeline li{display:block;padding:14px 16px 18px}.event-heading{display:grid;grid-template-columns:110px minmax(0,1fr) auto;align-items:center;gap:12px}
+.timeline time{margin:0}.event-error{margin-top:12px;border-left:2px solid #b97070;background:#201b1d;padding:10px 12px;color:#f0a0a0;overflow-wrap:anywhere}.event-error span{font-size:11px;font-weight:600}.event-error p{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;margin-top:5px}
+.timeline .retry-note{margin-top:10px;color:var(--muted);font-size:12px}
+.health-summary,.service-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}.health-summary h2{margin-bottom:8px}.health-summary .muted{margin:0}.service-heading h2{margin:0}.health-grid,.playground-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+.form fieldset{border:0;padding:0;margin:0;min-width:0;display:grid;gap:18px}.form h2{margin:0}.execution-guide{border-top:1px solid var(--border);padding-top:18px;margin-top:22px}.execution-guide h2{margin-bottom:9px}
+@media(max-width:900px){.desktop-jobs{display:none}.mobile-jobs{display:block}.health-grid,.playground-grid{grid-template-columns:1fr;gap:0}}
+@media(max-width:700px){nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}nav a{min-height:44px;font-size:13px;padding:10px}.event-heading{grid-template-columns:1fr 1fr;gap:7px}.event-heading time{grid-column:1/-1}.health-summary{align-items:flex-start;flex-direction:column}.filters select{flex:1}.pagination button{min-height:40px}.pagination button svg{flex-shrink:0}}
