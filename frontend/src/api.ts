@@ -12,7 +12,13 @@ async function request<T>(path:string,init?:RequestInit):Promise<T>{
   if(!res.ok && !(path==='/health'&&res.status===503&&data?.status)) throw new Error(data?.error||'Request failed ('+res.status+')');
   return data as T;
 }
+export interface Worker {id:string;capacity:number;active:number;state:string;started_at:string;last_seen:string}
+export interface DeadLetter extends JobSummary {error?:string;delivery:string;published_at?:string;redrive_id?:string}
+export interface DeadLetterPage {items:DeadLetter[];next_cursor?:string}
 export const api={
+ workers:()=>request<Worker[]>('/workers'),
+ deadLetters:(cursor:string)=>request<DeadLetterPage>('/dead-letter?'+new URLSearchParams({cursor,limit:'25'})),
+ redrive:(id:string)=>request<{id:string;redriven_from:string}>('/jobs/'+encodeURIComponent(id)+'/redrive',{method:'POST'}),
  metrics:()=>request<Metrics>('/metrics'),
  health:()=>request<Health>('/health'),
  jobs:(status:string,q:string,cursor:string)=>request<Page>('/jobs?'+new URLSearchParams({status,q,cursor,limit:'25'})),
