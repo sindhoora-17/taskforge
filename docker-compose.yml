@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -20,7 +20,7 @@ services:
     image: redis:7.4-alpine
     container_name: taskforge-redis
     ports:
-      - "${REDIS_PORT}:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
     volumes:
       - redis_data:/data
     command: ["redis-server", "--appendonly", "yes"]
@@ -38,8 +38,12 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       REDIS_ADDR: redis:6379
+      TASKFORGE_API_KEY: ${TASKFORGE_API_KEY:-}
+      TASKFORGE_ALLOWED_ORIGIN: ${TASKFORGE_ALLOWED_ORIGIN:-}
+      TASKFORGE_READ_LIMIT: ${TASKFORGE_READ_LIMIT:-120}
+      TASKFORGE_WRITE_LIMIT: ${TASKFORGE_WRITE_LIMIT:-10}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
