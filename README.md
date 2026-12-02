@@ -492,3 +492,12 @@ The workflow then runs the same fixed workload (200 report jobs, 10 virtual user
 To reproduce locally, use a disposable project name beginning taskforge-test-, distinct unused POSTGRES_PORT, REDIS_PORT and API_PORT values, a generated API key and a fresh database. Start postgres and redis with docker compose up -d --wait postgres redis, apply migrations in lexical order, and start api and worker with docker compose up -d --build api worker. Export BASE_URL matching API_PORT and set TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT to 10000 for this test environment. Run python3 scripts/system_test.py. **This script stops and kills containers and must not be pointed at an existing development or production stack.** Clean up only the disposable project with docker compose down -v.
 
 Benchmark numbers previously recorded in this README are historical baseline measurements, not results for the updated architecture. New numbers must come from completed workflow artifacts; no improvement is assumed before measurement.
+
+
+### TaskForge console (local development)
+
+Apply migration 009 before starting the upgraded API and worker. The migration records actual future job status/attempt changes using a transactional PostgreSQL trigger. It does not fabricate historical events for older jobs. The authenticated GET /jobs endpoint accepts status, q, limit and cursor; GET /jobs/{id}/events returns recorded lifecycle transitions.
+
+With the local API running on port 8080, enter frontend/, install dependencies with npm install, and launch npm run dev with TASKFORGE_API_KEY set in the server environment or frontend/.env.local. The loopback-only Vite proxy injects the secret server-side. Do not prefix the key with VITE_ or deploy the development proxy publicly. The production build needs an explicitly secured same-origin backend proxy, visitor quotas and access controls before public hosting.
+
+The console includes overview, filtered job history, job details with recorded events, submission playground and dependency health. It uses real API data and five-second polling. No sample metrics are substituted on errors. Individual worker inventory, redrive and historical time-series charts are deferred; Grafana remains the detailed monitoring interface.
