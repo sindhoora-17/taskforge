@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -20,7 +21,7 @@ import (
 )
 
 type jobRepository interface {
-	Create(ctx context.Context, newJob job.Job) error
+	CreateIdempotent(ctx context.Context, newJob job.Job, key string) (job.Job, bool, error)
 	GetByID(ctx context.Context, jobID string) (job.Job, error)
 	GetMetrics(ctx context.Context) (job.Metrics, error)
 }
@@ -150,6 +151,23 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request must contain exactly one JSON object"})
+		return
+	}
+
+	key := r.Header.Get("Idempotency-Key")
+	if values := r.Header.Values("Idempotency-Key"); len(values) > 0 {
+		valid := len(values) == 1 && len(key) >= 1 && len(key) <= 128
+		for _, ch := range key {
+			if ch < 33 || ch > 126 || ch == ',' { valid = false }
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid Idempotency-Key"})
+			return
+		}
+	}
+
 	request.Type = strings.TrimSpace(request.Type)
 
 	if request.Type == "" {
@@ -202,7 +220,12 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:      now,
 	}
 
-	if err := a.jobs.Create(r.Context(), newJob); err != nil {
+	storedJob, replayed, err := a.jobs.CreateIdempotent(r.Context(), newJob, key)
+	if errors.Is(err, repository.ErrIdempotencyConflict) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "idempotency key already used for a different request"})
+		return
+	}
+	if err != nil {
 		log.Printf("failed to store job: %v", err)
 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
@@ -211,12 +234,14 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf(
-		"Created job %s with a pending outbox event",
-		newJob.ID,
-	)
-
-	writeJSON(w, http.StatusAccepted, newJob)
+	w.Header().Set("Location", "/jobs/"+storedJob.ID)
+	if replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+		writeJSON(w, http.StatusOK, storedJob)
+		return
+	}
+	log.Printf("Created job %s with a pending outbox event", storedJob.ID)
+	writeJSON(w, http.StatusAccepted, storedJob)
 }
 
 func (a *api) getJobHandler(w http.ResponseWriter, r *http.Request) {
