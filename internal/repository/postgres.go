@@ -206,7 +206,7 @@ func (r *PostgresJobRepository) MarkRetrying(
 		)
 		INSERT INTO job_outbox (job_id, event_type, execution_attempt, next_attempt_at)
 		SELECT id, 'retry', $2, $4 FROM changed
-	
+	`
 
 	result, err := r.pool.Exec(
 		ctx,
@@ -250,7 +250,7 @@ func (r *PostgresJobRepository) MarkFailed(
 		)
 		INSERT INTO job_outbox (job_id, event_type, execution_attempt, next_attempt_at, original_message_id, execution_error)
 		SELECT id, 'dead_letter', $2, NOW(), $4, $3 FROM changed
-	
+	`
 
 	result, err := r.pool.Exec(
 		ctx,
