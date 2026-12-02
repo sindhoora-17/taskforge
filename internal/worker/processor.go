@@ -189,6 +189,9 @@ func (p *Processor) Process(
 	executionContextErr := executionContext.Err()
 	cancelExecution()
 
+	// Shutdown or ownership loss must leave the message recoverable.
+	if ctx.Err() != nil { return ctx.Err() }
+
 	if errors.Is(executionContextErr, context.DeadlineExceeded) {
 		executionErr = fmt.Errorf(
 			"job execution timed out after %s: %w",
