@@ -12,6 +12,7 @@ import (
 )
 
 type QueueReader interface {
+	PendingMessageRefresher
 	Read(
 		ctx context.Context,
 		consumerName string,
@@ -128,7 +129,7 @@ func (p *Pool) runConsumer(
 			message.Type,
 		)
 
-		if err := p.processor.Process(ctx, message); err != nil {
+		if err := processWithHeartbeat(ctx, p.queue, p.processor, consumerName, message, 5*time.Second); err != nil {
 			log.Printf(
 				"Consumer %s failed job %s: %v",
 				consumerName,
