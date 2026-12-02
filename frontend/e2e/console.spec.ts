@@ -42,6 +42,8 @@ for(const [device,width,height] of [['desktop',1440,1000],['tablet',834,1112],['
       ['/jobs/'+detailId,'flaky_task','Execution history','detail'],
       ['/playground','Playground','Request body','playground'],
       ['/health','System health','PostgreSQL','health'],
+      ['/workers','Workers','Worker processes','workers'],
+      ['/dead-letter','Dead letters','Failed jobs','dead-letter'],
     ] as const){
       await page.goto(path);
       await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
@@ -60,6 +62,8 @@ for(const [device,width,height] of [['desktop',1440,1000],['tablet',834,1112],['
       if(name==='health') await expect(page.getByRole('heading',{name:'Delivery backlog'})).toBeVisible();
       if(name==='detail') await expect(page.locator('.timeline li').first()).toBeVisible();
       if(name==='health') await expect(page.locator('main .status').first()).toHaveText('healthy');
+      if(name==='workers') await expect(page.locator('.worker-list li').first()).toBeVisible();
+      if(name==='dead-letter') await expect(page.locator('.dead-list li').first()).toBeVisible();
       await inspect(page,device+'-'+name);
     }
     expect(errors).toEqual([]);
@@ -95,4 +99,24 @@ test('mobile job navigation and playground prediction',async({page})=>{
   await page.getByLabel('Failures before success').fill('3');
   await page.getByLabel('Maximum attempts').fill('1');
   await expect(page.getByText('The job exhausts its attempt budget and is marked failed.')).toBeVisible();
+});
+
+test('redrive preserves original and deduplicates repeated requests',async({page,request})=>{
+  await page.goto('/dead-letter');
+  const first=page.locator('.dead-list li').first();
+  await expect(first).toBeVisible();
+  const href=await first.getByRole('link').first().getAttribute('href');
+  const original=href!.split('/').pop()!;
+  await first.getByRole('button',{name:'Redrive job'}).click();
+  await first.getByRole('button',{name:'Confirm redrive'}).click();
+  await expect(page).toHaveURL(/\/jobs\/[a-f0-9-]+$/);
+  const child=page.url().split('/').pop()!;
+  expect(child).not.toBe(original);
+  const replay=await request.post(api+'/jobs/'+original+'/redrive',{headers});
+  expect(replay.status()).toBe(200);
+  expect((await replay.json()).id).toBe(child);
+  const source=await request.get(api+'/jobs/'+original,{headers});
+  expect((await source.json()).status).toBe('failed');
+  const denied=await request.post(api+'/jobs/'+detailId+'/redrive',{headers});
+  expect(denied.status()).toBe(409);
 });
