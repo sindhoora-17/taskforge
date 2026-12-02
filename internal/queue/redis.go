@@ -188,29 +188,39 @@ func (q *RedisQueue) Acknowledge(
 	).Err()
 }
 
+// ErrPendingOwnershipLost means the message is gone or belongs to another consumer.
+var ErrPendingOwnershipLost = errors.New("pending message ownership lost")
+
+// Check ownership and refresh in one Redis operation. XCLAIM alone would
+// transfer ownership back to a stale consumer.
+var refreshPendingScript = redis.NewScript(`
+	local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+	if #pending == 0 or pending[1][2] ~= ARGV[2] then
+		return 0
+	end
+	local ids = redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], 'JUSTID')
+	return #ids
+`)
+
 func (q *RedisQueue) RefreshPending(
 	ctx context.Context,
 	consumerName string,
 	messageID string,
 ) error {
-	claimedIDs, err := q.client.XClaimJustID(
+	count, err := refreshPendingScript.Run(
 		ctx,
-		&redis.XClaimArgs{
-			Stream:   q.stream,
-			Group:    q.group,
-			Consumer: consumerName,
-			MinIdle:  0,
-			Messages: []string{messageID},
-		},
-	).Result()
+		q.client,
+		[]string{q.stream},
+		q.group,
+		consumerName,
+		messageID,
+	).Int64()
 	if err != nil {
 		return fmt.Errorf("refresh pending message: %w", err)
 	}
-
-	if len(claimedIDs) == 0 {
-		return errors.New("message is no longer pending")
+	if count == 0 {
+		return ErrPendingOwnershipLost
 	}
-
 	return nil
 }
 
