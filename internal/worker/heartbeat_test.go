@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -122,5 +123,25 @@ func TestProcessWithHeartbeatRefreshesPendingMessage(
 
 	case <-ctx.Done():
 		t.Fatal("processing did not finish")
+	}
+}
+
+type lostOwnershipRefresher struct{}
+
+func (lostOwnershipRefresher) RefreshPending(context.Context, string, string) error {
+	return queue.ErrPendingOwnershipLost
+}
+
+func TestHeartbeatCancelsExecutionOnOwnershipLoss(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	processor := &heartbeatTestProcessor{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	err := processWithHeartbeat(ctx, lostOwnershipRefresher{}, processor,
+		"worker-1", queue.Message{ID: "message-123"}, time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected ownership loss to cancel execution, got %v", err)
 	}
 }
