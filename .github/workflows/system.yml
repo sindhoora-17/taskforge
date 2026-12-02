@@ -1,0 +1,69 @@
+name: System reliability
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  system:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: taskforge-test-ci
+      POSTGRES_USER: taskforge
+      POSTGRES_PASSWORD: taskforge_test_only
+      POSTGRES_DB: taskforge
+      POSTGRES_PORT: 15432
+      REDIS_PORT: 16379
+      API_PORT: 18080
+      BASE_URL: http://127.0.0.1:18080
+      WORKER_CONCURRENCY: 4
+      TASKFORGE_READ_LIMIT: 10000
+      TASKFORGE_WRITE_LIMIT: 10000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate disposable API key
+        run: |
+          key=$(openssl rand -hex 32)
+          echo "::add-mask::$key"
+          echo "TASKFORGE_API_KEY=$key" >> "$GITHUB_ENV"
+      - name: Start dependencies and migrate
+        run: |
+          docker compose up -d --wait postgres redis
+          for file in migrations/*.up.sql; do
+            docker compose exec -T postgres psql -U taskforge -d taskforge -v ON_ERROR_STOP=1 < "$file"
+          done
+      - name: Start application
+        run: docker compose up -d --build api worker
+      - name: Run system failure injection
+        run: python3 scripts/system_test.py
+      - name: Benchmark one and two worker replicas
+        run: |
+          mkdir -p results
+          chmod 777 results
+          for replicas in 1 2; do
+            docker compose up -d --no-deps --scale worker=$replicas worker
+            docker run --rm --network taskforge-test-ci_default \
+              -e BASE_URL=http://api:8080 -e TASKFORGE_API_KEY \
+              -e JOBS=200 -e VUS=10 \
+              -v "$PWD/loadtest:/scripts:ro" -v "$PWD/results:/results" \
+              grafana/k6:1.2.3 run /scripts/jobs.js
+            mv results/summary.json results/workers-$replicas.json
+          done
+      - name: Save diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          docker compose logs --no-color > results/compose.log
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskforge-system-results
+          path: results/
+          retention-days: 7
+      - name: Clean up disposable stack
+        if: always()
+        run: docker compose down -v --remove-orphans

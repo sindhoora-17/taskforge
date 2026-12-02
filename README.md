@@ -481,3 +481,14 @@ API and worker processes expose Prometheus text metrics on a separate internal l
 Metrics include HTTP request count/errors/latency, claimed execution attempts, completed/failed transitions, retry transitions, active execution capacity, outbox publication errors/age and PostgreSQL job-state counts. Queued jobs are a database backlog gauge, not Redis stream length. Outbox age includes scheduled retry delay. Counters reset on restart, histograms approximate percentiles, and idle series may be absent until first observation. The metrics registry uses the Prometheus text format without an additional Go dependency. No job IDs, API keys or payloads are exported.
 
 Prometheus storage is limited to seven days or approximately 512 MB. The monitoring profile uses no cloud services. It is not a production alerting setup.
+
+
+### System reliability and performance validation
+
+The System reliability workflow builds a disposable Compose stack, applies every migration, generates an ephemeral API key, and runs real HTTP and container-level tests. It checks concurrent duplicate submissions, conflicting idempotency keys, API restart during Redis downtime, eventual delivery, retries, dead-letter publication, SIGKILL recovery and SIGTERM drain.
+
+The workflow then runs the same fixed workload (200 report jobs, 10 virtual users, four execution slots plus one recovery slot per replica) with one and two worker replicas. It stores k6 JSON summaries and Compose diagnostics as GitHub Actions artifacts. The benchmark intentionally raises API rate limits in the isolated environment; do not copy those settings to a public deployment. Completion latency is submission-to-observed-completion, including polling delay. Throughput is measured from completed jobs, not simply accepted requests. Shared-iteration results compare the full API/dispatcher/worker system, not isolated executor capacity; scaling may be limited by the API or database.
+
+To reproduce locally, use a disposable project name beginning taskforge-test-, distinct unused POSTGRES_PORT, REDIS_PORT and API_PORT values, a generated API key and a fresh database. Start postgres and redis with docker compose up -d --wait postgres redis, apply migrations in lexical order, and start api and worker with docker compose up -d --build api worker. Export BASE_URL matching API_PORT and set TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT to 10000 for this test environment. Run python3 scripts/system_test.py. **This script stops and kills containers and must not be pointed at an existing development or production stack.** Clean up only the disposable project with docker compose down -v.
+
+Benchmark numbers previously recorded in this README are historical baseline measurements, not results for the updated architecture. New numbers must come from completed workflow artifacts; no improvement is assumed before measurement.
