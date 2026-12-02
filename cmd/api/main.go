@@ -31,6 +31,7 @@ type jobRepository interface {
 
 type api struct {
 	jobs jobRepository
+	demo bool
 }
 
 func main() {
@@ -87,9 +88,11 @@ func main() {
 	cancelProbe()
 
 	jobRepository := repository.NewPostgresJobRepository(pool)
+	if demo { jobRepository.EnableDemoBudget() }
 
 	handler := &api{
 		jobs: jobRepository,
+		demo: demo,
 	}
 
 	dispatchInterval := 250*time.Millisecond
@@ -121,7 +124,9 @@ func main() {
 	operations := operationsAPI{repo: jobRepository}
 	mux.HandleFunc("GET /workers", operations.workers)
 	mux.HandleFunc("GET /dead-letter", operations.deadLetters)
-	mux.HandleFunc("POST /jobs/{id}/redrive", operations.redrive)
+	if !demo { mux.HandleFunc("POST /jobs/{id}/redrive", operations.redrive) } else {
+		mux.HandleFunc("POST /jobs/{id}/redrive",func(w http.ResponseWriter,r *http.Request){writeJSON(w,403,map[string]string{"error":"redrive is disabled in the public demo"})})
+	}
 	mux.HandleFunc("GET /jobs", history.jobs)
 	mux.HandleFunc("GET /jobs/{id}/events", history.events)
 	mux.HandleFunc("POST /jobs", handler.createJobHandler)
@@ -266,6 +271,10 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if a.demo {
+		if _,err:=uuid.Parse(key); err!=nil {writeJSON(w,400,map[string]string{"error":"public demo requires a UUID idempotency key"});return}
+		if err:=validateDemoRequest(&request);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return}
+	}
 	now := time.Now().UTC()
 
 	newJob := job.Job{
@@ -281,6 +290,9 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	storedJob, replayed, err := a.jobs.CreateIdempotent(r.Context(), newJob, key)
+	if errors.Is(err, repository.ErrDemoBudget) {
+		writeJSON(w,429,map[string]string{"error":"public demo submission budget exhausted"});return
+	}
 	if errors.Is(err, repository.ErrIdempotencyConflict) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "idempotency key already used for a different request"})
 		return
