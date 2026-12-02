@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -24,7 +25,9 @@ func processWithHeartbeat(
 	message queue.Message,
 	interval time.Duration,
 ) error {
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
+	executionCtx, cancelExecution := context.WithCancel(ctx)
+	defer cancelExecution()
+	heartbeatCtx, cancelHeartbeat := context.WithCancel(executionCtx)
 	heartbeatDone := make(chan struct{})
 
 	go func() {
@@ -44,6 +47,10 @@ func processWithHeartbeat(
 					consumerName,
 					message.ID,
 				)
+				if errors.Is(err, queue.ErrPendingOwnershipLost) {
+					cancelExecution()
+					return
+				}
 				if err != nil && heartbeatCtx.Err() == nil {
 					log.Printf(
 						"Consumer %s failed to refresh job %s heartbeat: %v",
@@ -56,7 +63,7 @@ func processWithHeartbeat(
 		}
 	}()
 
-	processErr := processor.Process(ctx, message)
+	processErr := processor.Process(executionCtx, message)
 
 	cancelHeartbeat()
 	<-heartbeatDone
