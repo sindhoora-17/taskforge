@@ -40,6 +40,9 @@ func main() {
 		log.Fatal("DATABASE_URL is required")
 	}
 
+	security, err := loadSecurityConfig()
+	if err != nil { log.Fatal(err) }
+
 	ctx := context.Background()
 
 	pool, err := pgxpool.New(ctx, databaseURL)
@@ -95,8 +98,12 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           mux,
+		Handler:           secureAPI(mux, security),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second,
+		WriteTimeout: 15 * time.Second,
+		IdleTimeout: 60 * time.Second,
+		MaxHeaderBytes: 16 * 1024,
 	}
 
 	log.Println("TaskForge API is running on http://localhost:8080")
@@ -137,7 +144,7 @@ func (a *api) metricsHandler(
 func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 
 	var request job.CreateRequest
 
@@ -145,6 +152,11 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&request); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request exceeds 32 KiB"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "request body must contain valid JSON",
 		})
@@ -203,6 +215,11 @@ func (a *api) createJobHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "timeout_seconds must be between 1 and 3600",
 		})
+		return
+	}
+
+	if err := validatePayload(request.Type, request.Payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
