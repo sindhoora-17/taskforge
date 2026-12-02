@@ -64,7 +64,7 @@ func TestDispatcherRecoversDurableEvents(t *testing.T) {
 	if ok, err := d.dispatchNext(ctx); !ok || err != nil { t.Fatalf("initial delivery: %v %v", ok, err) }
 	claim := func(status job.Status, attempt int) {
 		t.Helper()
-		if ok, err := repo.ClaimForExecution(ctx, id, status, attempt); !ok || err != nil { t.Fatalf("claim: %v %v", ok, err) }
+		if ok, err := repo.ClaimForExecution(ctx, id, status, attempt, "original"); !ok || err != nil { t.Fatalf("claim: %v %v", ok, err) }
 	}
 	claim(job.StatusQueued, 0)
 	if err := repo.MarkRetrying(ctx, id, 1, "temporary", now.Add(-time.Second)); err != nil { t.Fatal(err) }
