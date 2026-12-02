@@ -18,6 +18,7 @@ import (
 	"github.com/sindhoora-17/taskforge/internal/queue"
 	"github.com/sindhoora-17/taskforge/internal/repository"
 	"github.com/sindhoora-17/taskforge/internal/worker"
+	"github.com/sindhoora-17/taskforge/internal/telemetry"
 )
 
 func main() {
@@ -84,6 +85,11 @@ func main() {
 
 		workerConcurrency = parsedConcurrency
 	}
+
+	telemetry.Default.SetGauge("taskforge_worker_capacity", int64(workerConcurrency+1))
+	stopMetrics, err := telemetry.Start(os.Getenv("TASKFORGE_METRICS_ADDR"), telemetry.Default)
+	if err != nil { log.Fatal(err) }
+	defer stopMetrics()
 
 	jobRepository := repository.NewPostgresJobRepository(pool)
 	jobExecutor := executor.New("output")
