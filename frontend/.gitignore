@@ -3,3 +3,7 @@ dist/
 .env
 .env.*
 !.env.example
+
+visual-review/
+playwright-report/
+test-results/
