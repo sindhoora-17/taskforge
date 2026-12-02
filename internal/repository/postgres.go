@@ -12,6 +12,7 @@ import (
 )
 
 var ErrJobNotFound = errors.New("job not found")
+var ErrIdempotencyConflict = errors.New("idempotency key already used for a different request")
 var ErrExecutionLost = errors.New("execution attempt no longer owns job")
 
 type PostgresJobRepository struct {
@@ -24,69 +25,60 @@ func NewPostgresJobRepository(pool *pgxpool.Pool) *PostgresJobRepository {
 	}
 }
 
-func (r *PostgresJobRepository) Create(
-	ctx context.Context,
-	newJob job.Job,
-) error {
-	tx, err := r.pool.Begin(ctx)
+// Create preserves the original unkeyed submission interface.
+func (r *PostgresJobRepository) Create(ctx context.Context, newJob job.Job) error {
+	_, _, err := r.CreateIdempotent(ctx, newJob, "")
+	return err
+}
+
+// CreateIdempotent commits a job and its outbox event together. A unique
+// constraint serializes competing requests even across API processes.
+func (r *PostgresJobRepository) CreateIdempotent(
+	ctx context.Context, newJob job.Job, key string,
+) (job.Job, bool, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin job creation transaction: %w", err)
+		return job.Job{}, false, err
 	}
-
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	createJobQuery := `
-	INSERT INTO jobs (
-		id,
-		type,
-		payload,
-		status,
-		attempts,
-		max_attempts,
-		timeout_seconds,
-		created_at,
-		updated_at
-	)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-`
-
-	_, err = tx.Exec(
-		ctx,
-		createJobQuery,
-		newJob.ID,
-		newJob.Type,
-		newJob.Payload,
-		string(newJob.Status),
-		newJob.Attempts,
-		newJob.MaxAttempts,
-		newJob.TimeoutSeconds,
-		newJob.CreatedAt,
-		newJob.UpdatedAt,
-	)
+	defer tx.Rollback(ctx)
+	result, err := tx.Exec(ctx, `
+		INSERT INTO jobs (
+			id, type, payload, status, attempts, max_attempts, timeout_seconds,
+			created_at, updated_at, idempotency_key
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''))
+		ON CONFLICT (idempotency_key) DO NOTHING
+	`, newJob.ID, newJob.Type, newJob.Payload, string(newJob.Status),
+		newJob.Attempts, newJob.MaxAttempts, newJob.TimeoutSeconds,
+		newJob.CreatedAt, newJob.UpdatedAt, key)
 	if err != nil {
-		return fmt.Errorf("insert job: %w", err)
+		return job.Job{}, false, fmt.Errorf("insert job: %w", err)
 	}
-
-	createOutboxQuery := `
-		INSERT INTO job_outbox (job_id)
-		VALUES ($1)
-	`
-
-	if _, err := tx.Exec(
-		ctx,
-		createOutboxQuery,
-		newJob.ID,
-	); err != nil {
-		return fmt.Errorf("insert job outbox event: %w", err)
+	if result.RowsAffected() == 0 {
+		// A fresh statement sees the winning committed row. JSONB equality
+		// ignores object member ordering and insignificant whitespace.
+		var existing job.Job
+		var status string
+		var matches bool
+		err = tx.QueryRow(ctx, `
+			SELECT id::text, type, payload, status, attempts, max_attempts,
+				timeout_seconds, created_at, updated_at, last_error, next_attempt_at,
+				(type = $2 AND payload = $3::jsonb AND max_attempts = $4 AND timeout_seconds = $5)
+			FROM jobs WHERE idempotency_key = $1
+		`, key, newJob.Type, newJob.Payload, newJob.MaxAttempts, newJob.TimeoutSeconds).Scan(
+			&existing.ID, &existing.Type, &existing.Payload, &status, &existing.Attempts,
+			&existing.MaxAttempts, &existing.TimeoutSeconds, &existing.CreatedAt,
+			&existing.UpdatedAt, &existing.LastError, &existing.NextAttemptAt, &matches)
+		if err != nil { return job.Job{}, false, err }
+		if !matches { return job.Job{}, false, ErrIdempotencyConflict }
+		existing.Status = job.Status(status)
+		if err := tx.Commit(ctx); err != nil { return job.Job{}, false, err }
+		return existing, true, nil
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit job creation transaction: %w", err)
+	if _, err := tx.Exec(ctx, "INSERT INTO job_outbox (job_id) VALUES ($1)", newJob.ID); err != nil {
+		return job.Job{}, false, fmt.Errorf("insert job outbox event: %w", err)
 	}
-
-	return nil
+	if err := tx.Commit(ctx); err != nil { return job.Job{}, false, err }
+	return newJob, false, nil
 }
 
 func (r *PostgresJobRepository) GetByID(

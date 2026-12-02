@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/sindhoora-17/taskforge/internal/job"
+	"github.com/sindhoora-17/taskforge/internal/repository"
 )
 
 type fakeJobRepository struct {
 	jobs map[string]job.Job
+	keys map[string]string
 }
 
 type fakeJobQueue struct {
@@ -27,12 +30,24 @@ func (f *fakeJobQueue) Enqueue(
 	return "1-0", nil
 }
 
-func (f *fakeJobRepository) Create(
-	_ context.Context,
-	newJob job.Job,
-) error {
+func (f *fakeJobRepository) CreateIdempotent(_ context.Context, newJob job.Job, key string) (job.Job, bool, error) {
+	if f.keys == nil { f.keys = make(map[string]string) }
+	if key != "" {
+		if id, ok := f.keys[key]; ok {
+			existing := f.jobs[id]
+			var a, b any
+			_ = json.Unmarshal(existing.Payload, &a)
+			_ = json.Unmarshal(newJob.Payload, &b)
+			if existing.Type != newJob.Type || !reflect.DeepEqual(a, b) ||
+				existing.MaxAttempts != newJob.MaxAttempts || existing.TimeoutSeconds != newJob.TimeoutSeconds {
+				return job.Job{}, false, repository.ErrIdempotencyConflict
+			}
+			return existing, true, nil
+		}
+		f.keys[key] = newJob.ID
+	}
 	f.jobs[newJob.ID] = newJob
-	return nil
+	return newJob, false, nil
 }
 
 func (f *fakeJobRepository) GetByID(
@@ -270,4 +285,29 @@ func TestMetricsHandler(t *testing.T) {
 			metrics.Failed,
 		)
 	}
+}
+
+func TestIdempotencyResponses(t *testing.T) {
+	repo := &fakeJobRepository{jobs: make(map[string]job.Job)}
+	handler := &api{jobs: repo}
+	send := func(key, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/jobs", strings.NewReader(body))
+		if key != "" { req.Header.Set("Idempotency-Key", key) }
+		res := httptest.NewRecorder()
+		handler.createJobHandler(res, req)
+		return res
+	}
+	body := `{"type":"slow_task","payload":{"a":1,"b":2}}`
+	first := send("test-key", body)
+	if first.Code != http.StatusAccepted { t.Fatal(first.Code, first.Body.String()) }
+	replay := send("test-key", `{"type":"slow_task","payload":{"b":2,"a":1},"max_attempts":3,"timeout_seconds":30}`)
+	if replay.Code != http.StatusOK || replay.Header().Get("Idempotency-Replayed") != "true" ||
+		replay.Header().Get("Location") != first.Header().Get("Location") { t.Fatal(replay.Code, replay.Body.String()) }
+	if res := send("test-key", `{"type":"slow_task","payload":{"a":3}}`); res.Code != http.StatusConflict { t.Fatal(res.Code) }
+	if len(repo.jobs) != 1 { t.Fatal("duplicate jobs created") }
+	if res := send("bad key", body); res.Code != http.StatusBadRequest { t.Fatal(res.Code) }
+	if res := send("another", body+" {}"); res.Code != http.StatusBadRequest { t.Fatal(res.Code) }
+	for i := 0; i < 2; i++ { if res := send("", body); res.Code != http.StatusAccepted { t.Fatal(res.Code) } }
+	if len(repo.jobs) != 3 { t.Fatal("unkeyed submissions must remain independent") }
 }

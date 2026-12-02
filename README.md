@@ -437,3 +437,15 @@ taskforge/
 ### Durable delivery upgrade
 
 Migration 006 extends the outbox to include enqueue, retry and dead-letter events. New retry events are published directly to the job stream when their PostgreSQL due time arrives. Stop old API and worker processes before applying the migration and starting the updated binaries; mixed-version operation is not supported. Existing retrying jobs are backfilled, while historical failed jobs are not replayed automatically. The legacy Redis retry scheduler remains available to drain existing entries. Redis publication deduplication assumes the Redis data and its publication-marker hash are retained; it does not guarantee exactly-once executor side effects. Marker retention and recovery ownership hardening are follow-up work.
+
+
+### Idempotent job submission
+
+After applying migration 008, clients may send an optional `Idempotency-Key` header with POST /jobs. Use a unique key per logical submission (for example, a UUID). The key must contain 1–128 printable ASCII characters without spaces or commas.
+
+- New submission: HTTP 202 with a Location header.
+- Same key and equivalent type, JSON payload, max_attempts and timeout_seconds: HTTP 200 with the existing job's **current** state, Location and Idempotency-Replayed: true.
+- Same key with different inputs: HTTP 409.
+- No key: a new job is created for every accepted request.
+
+Keys are global to the current single-tenant API and retained for the life of the job. PostgreSQL enforces uniqueness across API instances, and the initial outbox event is created in the same transaction as the job. Public deployment requires authentication and an appropriate tenant/key scope; do not treat idempotency keys as credentials.
