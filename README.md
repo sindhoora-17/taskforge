@@ -470,3 +470,14 @@ The per-process token buckets default to 120 reads and 10 writes per minute, wit
 - On SIGTERM or interrupt, the API allows up to 20 seconds for active HTTP requests, then cancels the dispatcher and waits up to another 5 seconds.
 - Workers stop reading and reclaiming messages, maintain active heartbeats and allow up to 25 seconds for accepted work to finish. After that they cancel execution, allowing another 5 seconds before forced termination. Unfinished pending messages are recoverable; an interrupted attempt still counts against the execution budget.
 - Compose provides 30-second API and 40-second worker stop grace periods. Dependency probes are connectivity checks, not guarantees that migrations or every downstream operation are working.
+
+
+### Local observability (optional)
+
+Run `docker compose --profile monitoring up -d --build` after configuring your local API key and applying migrations. Prometheus is available at http://localhost:9090 and Grafana at http://localhost:3000 (admin / local-dev-only by default; set GRAFANA_ADMIN_PASSWORD before first startup to override). Both ports bind to loopback. The TaskForge Operations dashboard is provisioned automatically.
+
+API and worker processes expose Prometheus text metrics on a separate internal listener configured by TASKFORGE_METRICS_ADDR. Leave this variable unset outside local monitoring unless a trusted scraper can reach it; never expose this unauthenticated listener publicly. The existing authenticated JSON /metrics endpoint is unchanged. Prometheus discovers scaled workers via Docker DNS.
+
+Metrics include HTTP request count/errors/latency, claimed execution attempts, completed/failed transitions, retry transitions, active execution capacity, outbox publication errors/age and PostgreSQL job-state counts. Queued jobs are a database backlog gauge, not Redis stream length. Outbox age includes scheduled retry delay. Counters reset on restart, histograms approximate percentiles, and idle series may be absent until first observation. The metrics registry uses the Prometheus text format without an additional Go dependency. No job IDs, API keys or payloads are exported.
+
+Prometheus storage is limited to seven days or approximately 512 MB. The monitoring profile uses no cloud services. It is not a production alerting setup.
