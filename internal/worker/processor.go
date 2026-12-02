@@ -9,6 +9,7 @@ import (
 
 	"github.com/sindhoora-17/taskforge/internal/job"
 	"github.com/sindhoora-17/taskforge/internal/queue"
+	"github.com/sindhoora-17/taskforge/internal/telemetry"
 )
 
 const (
@@ -171,6 +172,10 @@ func (p *Processor) Process(
 	}
 
 	attempts := storedJob.Attempts + 1
+	telemetry.Default.Inc("taskforge_execution_attempts_total")
+	telemetry.Default.AddGauge("taskforge_worker_active",1)
+	defer telemetry.Default.AddGauge("taskforge_worker_active",-1)
+	started := time.Now()
 	executionTimeout := p.timeoutFor(storedJob)
 
 	executionContext, cancelExecution := context.WithTimeout(
@@ -186,11 +191,12 @@ func (p *Processor) Process(
 		attempts,
 	)
 
+	telemetry.Default.Observe("taskforge_execution_duration_seconds",time.Since(started))
 	executionContextErr := executionContext.Err()
 	cancelExecution()
 
 	// Shutdown or ownership loss must leave the message recoverable.
-	if ctx.Err() != nil { return ctx.Err() }
+	if ctx.Err() != nil { telemetry.Default.Inc("taskforge_execution_interrupted_total"); return ctx.Err() }
 
 	if errors.Is(executionContextErr, context.DeadlineExceeded) {
 		executionErr = fmt.Errorf(
@@ -201,6 +207,7 @@ func (p *Processor) Process(
 	}
 
 	if executionErr != nil {
+		telemetry.Default.Inc("taskforge_execution_errors_total")
 		if attempts < storedJob.MaxAttempts {
 			nextAttemptAt := p.now().
 				UTC().
@@ -220,6 +227,7 @@ func (p *Processor) Process(
 				)
 			}
 
+			telemetry.Default.Inc("taskforge_retries_total")
 			if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 				return fmt.Errorf("acknowledge durable retry: %w", err)
 			}
@@ -245,6 +253,7 @@ func (p *Processor) Process(
 			)
 		}
 
+		telemetry.Default.Inc("taskforge_jobs_failed_total")
 		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge durable dead-letter event: %w", err)
 		}
@@ -265,6 +274,7 @@ func (p *Processor) Process(
 		return fmt.Errorf("mark job as completed: %w", err)
 	}
 
+	telemetry.Default.Inc("taskforge_jobs_completed_total")
 	if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 		return fmt.Errorf("acknowledge message: %w", err)
 	}
