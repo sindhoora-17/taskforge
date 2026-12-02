@@ -126,6 +126,7 @@ type fakeQueue struct {
 func (f *fakeQueue) Acknowledge(
 	_ context.Context,
 	messageID string,
+	_ string,
 ) error {
 	f.acknowledged = append(f.acknowledged, messageID)
 	return nil
