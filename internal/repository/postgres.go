@@ -105,6 +105,7 @@ func (r *PostgresJobRepository) GetByID(
 			created_at,
 			updated_at,
 			last_error,
+			execution_message_id,
 			next_attempt_at
 		FROM jobs
 		WHERE id = $1
@@ -124,6 +125,7 @@ func (r *PostgresJobRepository) GetByID(
 		&storedJob.CreatedAt,
 		&storedJob.UpdatedAt,
 		&storedJob.LastError,
+		&storedJob.ExecutionMessageID,
 		&storedJob.NextAttemptAt,
 	)
 
@@ -276,18 +278,21 @@ func (r *PostgresJobRepository) ClaimForExecution(
 	jobID string,
 	expectedStatus job.Status,
 	expectedAttempts int,
+	messageID string,
 ) (bool, error) {
 	query := `
 		UPDATE jobs
 		SET
 			status = 'running',
 			attempts = attempts + 1,
+			execution_message_id = $4,
 			next_attempt_at = NULL,
 			updated_at = NOW()
 		WHERE id = $1
 			AND status = $2
 			AND attempts = $3
 			AND attempts < max_attempts
+			AND (status <> 'running' OR execution_message_id IS NULL OR execution_message_id = $4)
 			AND (status <> 'retrying' OR next_attempt_at <= NOW())
 	`
 
@@ -297,6 +302,7 @@ func (r *PostgresJobRepository) ClaimForExecution(
 		jobID,
 		string(expectedStatus),
 		expectedAttempts,
+		messageID,
 	)
 	if err != nil {
 		return false, err
