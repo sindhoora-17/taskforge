@@ -1,0 +1,73 @@
+import {test,expect,type Page} from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import {mkdirSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+
+const key=process.env.TASKFORGE_API_KEY;
+if(!key) throw new Error('TASKFORGE_API_KEY required');
+const api='http://127.0.0.1:8080';
+const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'};
+let detailId:string;
+test.beforeAll(async ({request})=>{
+  mkdirSync('visual-review',{recursive:true});
+  for(const [kind,payload,attempts] of [
+    ['generate_report',{report_name:'quarterly-summary'},3],
+    ['flaky_task',{failures_before_success:1},3],
+    ['flaky_task',{failures_before_success:3},1],
+    ['generate_report',{report_name:'inventory-report'},3],
+  ] as const){
+    const res=await request.post(api+'/jobs',{headers:{...headers,'Idempotency-Key':randomUUID()},data:{type:kind,payload,max_attempts:attempts,timeout_seconds:30}});
+    expect(res.status()).toBe(202);
+    const j=await res.json();
+    if(kind==='flaky_task'&&attempts===3) detailId=j.id;
+    await expect.poll(async()=>{const r=await request.get(api+'/jobs/'+j.id,{headers});return (await r.json()).status;},{timeout:30000}).toBe(attempts===1?'failed':'completed');
+  }
+});
+async function inspect(page:Page,name:string){
+  await page.evaluate(()=>document.fonts.ready);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBeTruthy();
+  await page.screenshot({path:'visual-review/'+name+'.png',fullPage:true,animations:'disabled'});
+  const results=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  expect(results.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>n.target)}))).toEqual([]);
+}
+
+for(const [device,width,height] of [['desktop',1440,1000],['tablet',834,1112],['mobile',390,844]] as const){
+  test('visual review '+device,async({page})=>{
+    await page.setViewportSize({width,height});
+    const errors:string[]=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    for(const [path,title,ready,name] of [
+      ['/','Overview','Recent jobs','overview'],
+      ['/jobs','Jobs','generate_report','jobs'],
+      ['/jobs/'+detailId,'flaky_task','Execution history','detail'],
+      ['/playground','Playground','Request body','playground'],
+      ['/health','System health','PostgreSQL','health'],
+    ] as const){
+      await page.goto(path);
+      await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
+      await expect(page.getByText(ready,{exact:true}).first()).toBeVisible();
+      if(name==='overview') await expect(page.locator('tbody tr').first()).toBeVisible();
+      if(name==='detail') await expect(page.locator('.timeline li').first()).toBeVisible();
+      if(name==='health') await expect(page.locator('main .status').first()).toHaveText('healthy');
+      await inspect(page,device+'-'+name);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+test('submit a job and inspect actual retry history',async({page})=>{
+  await page.goto('/playground');
+  await page.getByLabel('Job type').selectOption('flaky_task');
+  await page.getByLabel('Failures before success').fill('1');
+  await page.getByRole('button',{name:'Submit job'}).click();
+  await expect(page).toHaveURL(/\/jobs\/[a-f0-9-]+$/);
+  await expect(page.locator('.timeline .status').filter({hasText:'completed'})).toBeVisible({timeout:30000});
+  await expect(page.locator('.timeline .status').filter({hasText:'retrying'})).toBeVisible();
+  await page.getByRole('navigation').getByRole('link',{name:'Jobs',exact:true}).click();
+  await page.getByLabel('Filter status').selectOption('failed');
+  await expect(page.locator('tbody tr').first()).toBeVisible();
+  await expect(page.locator('tbody .status').first()).toHaveText('failed');
+  await page.getByLabel('Search jobs').fill('no-such-job-'+randomUUID());
+  await page.getByRole('button',{name:'Search',exact:true}).click();
+  await expect(page.getByText('No jobs match this view.')).toBeVisible();
+});
