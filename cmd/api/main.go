@@ -49,7 +49,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, databaseURL)
+	demo := os.Getenv("TASKFORGE_DEMO") == "true"
+	dbConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil { log.Fatal("invalid database configuration") }
+	if demo { dbConfig.MaxConns=3; dbConfig.MinConns=0; dbConfig.MaxConnIdleTime=30*time.Second }
+	pool, err := pgxpool.NewWithConfig(ctx, dbConfig)
 	if err != nil {
 		log.Fatalf("failed to create database pool: %v", err)
 	}
@@ -65,7 +69,8 @@ func main() {
 		log.Fatal("REDIS_ADDR is required")
 	}
 
-	redisQueue := taskqueue.NewRedisQueue(redisAddress)
+	redisQueue, err := taskqueue.OpenRedisQueue(redisAddress,demo)
+	if err != nil { log.Fatal(err) }
 
 	defer func() {
 		if err := redisQueue.Close(); err != nil {
@@ -87,10 +92,12 @@ func main() {
 		jobs: jobRepository,
 	}
 
+	dispatchInterval := 250*time.Millisecond
+	if demo { dispatchInterval=5*time.Second }
 	outboxDispatcher := outbox.NewDispatcher(
 		pool,
 		redisQueue,
-		250*time.Millisecond,
+		dispatchInterval,
 	)
 
 	dispatcherCtx, cancelDispatcher := context.WithCancel(context.Background())
@@ -122,7 +129,7 @@ func main() {
 	mux.HandleFunc("GET /metrics", handler.metricsHandler)
 
 	server := &http.Server{
-		Addr:              ":8080",
+		Addr:              listenAddress(),
 		Handler:           telemetry.Default.HTTP(secureAPI(mux, security)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second,
