@@ -22,4 +22,9 @@ RUN addgroup -S taskforge \
 COPY --from=builder /out/taskforge-api /usr/local/bin/taskforge-api
 COPY --from=builder /out/taskforge-worker /usr/local/bin/taskforge-worker
 
+RUN apk add --no-cache ca-certificates
+COPY scripts/hosted.sh /usr/local/bin/taskforge-hosted
+RUN chmod 755 /usr/local/bin/taskforge-hosted
+
 USER taskforge
+CMD ["/usr/local/bin/taskforge-hosted"]
