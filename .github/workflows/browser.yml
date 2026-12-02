@@ -6,7 +6,8 @@ permissions:
   contents: read
 jobs:
   browser:
-    runs-on: ubuntu-latest
+    # Pin a supported OS for Playwright 1.55 browser dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       COMPOSE_PROJECT_NAME: taskforge-test-browser
