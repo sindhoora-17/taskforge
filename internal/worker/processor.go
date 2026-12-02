@@ -28,6 +28,7 @@ type Repository interface {
 		jobID string,
 		expectedStatus job.Status,
 		expectedAttempts int,
+		messageID string,
 	) (bool, error)
 
 	UpdateStatus(
@@ -120,7 +121,8 @@ func (p *Processor) Process(
 		return nil
 	}
 
-	if storedJob.Status == job.StatusRunning && !message.Recovered {
+	if storedJob.Status == job.StatusRunning && (!message.Recovered ||
+		(storedJob.ExecutionMessageID != nil && *storedJob.ExecutionMessageID != message.ID)) {
 		if err := p.queue.Acknowledge(ctx, message.ID, message.Consumer); err != nil {
 			return fmt.Errorf("acknowledge duplicate message: %w", err)
 		}
@@ -151,6 +153,7 @@ func (p *Processor) Process(
 		storedJob.ID,
 		storedJob.Status,
 		storedJob.Attempts,
+		message.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("claim job for execution: %w", err)
