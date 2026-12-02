@@ -63,3 +63,37 @@ func TestPoolRefreshesActiveMessage(t *testing.T) {
 		t.Fatal("worker pool did not stop")
 	}
 }
+
+func TestPoolDrainsAcceptedExecution(t *testing.T) {
+	intake, stopIntake := context.WithCancel(context.Background())
+	defer stopIntake()
+	execution, stopExecution := context.WithCancel(context.Background())
+	defer stopExecution()
+	q := &heartbeatPoolQueue{
+		messages: make(chan queue.Message, 2),
+		calls: make(chan heartbeatTestCall, 10),
+	}
+	q.messages <- queue.Message{ID: "active", JobID: "job-1"}
+	q.messages <- queue.Message{ID: "next", JobID: "job-2"}
+	processor := &heartbeatTestProcessor{started: make(chan struct{}), release: make(chan struct{})}
+	pool := NewPool(q, processor, "worker", 1)
+	pool.heartbeatInterval = 10*time.Millisecond
+	done := make(chan struct{})
+	go func() { defer close(done); pool.RunWithDrain(intake, execution) }()
+	select {
+	case <-processor.started:
+	case <-time.After(time.Second): t.Fatal("execution did not start")
+	}
+	stopIntake()
+	select {
+	case <-q.calls:
+	case <-done: t.Fatal("execution stopped before drain")
+	case <-time.After(time.Second): t.Fatal("heartbeat stopped during drain")
+	}
+	close(processor.release)
+	select {
+	case <-done:
+	case <-time.After(time.Second): t.Fatal("drain did not finish")
+	}
+	if len(q.messages) != 1 { t.Fatal("worker consumed new work after shutdown") }
+}
