@@ -42,6 +42,7 @@ func (f *fakeRepository) ClaimForExecution(
 	_ string,
 	expectedStatus job.Status,
 	expectedAttempts int,
+	_ string,
 ) (bool, error) {
 	if f.claimRejected {
 		return false, nil
