@@ -505,3 +505,12 @@ The console includes overview, filtered job history, job details with recorded e
 ### Browser review
 
 The Browser review workflow starts an isolated Compose stack and Chromium, submits real test jobs, captures five console pages at desktop/tablet/mobile sizes, checks page overflow and WCAG A/AA rules with axe, and exercises retry history, filtering and search. Screenshots and Playwright reports are retained as Actions artifacts for seven days. Automated accessibility checks do not replace manual review. For local testing, use a disposable backend with an exported TASKFORGE_API_KEY, install frontend dependencies and Chromium (`npx playwright install chromium`), then run `npm run test:e2e` in frontend/. The suite writes real test jobs; do not point it at production.
+
+
+### Worker inventory and dead-letter operations
+
+Apply migration 010 before upgrading the API and worker. Workers report process-level capacity, active execution count and heartbeat every five seconds through PostgreSQL. The dashboard shows recent processes (up to 200, last 24 hours), marks missing heartbeats offline after 15 seconds, and excludes offline, stopped and draining processes from online utilization. Capacity includes a recovery slot. These are sampled process-level metrics, not proof of Redis connectivity or individual job ownership. Older registry rows are not automatically deleted.
+
+Authenticated GET /workers exposes the inventory. GET /dead-letter uses cursor pagination over terminal failed jobs, with delivery status from the durable outbox (pending, published or unrecorded for legacy failures). POST /jobs/{id}/redrive accepts only failed jobs and atomically creates a fresh queued job with identical input, timeout and maximum attempts, an original-job reference and an enqueue outbox event. Each source has at most one direct child; concurrent or repeated requests return that child. Replaying a failed replay creates the next link in the chain. The original failure and dead-letter stream record remain intact. Redrive does not guarantee successful execution and is restricted to the trusted local operator console until public demo security is implemented.
+
+Browser review now captures seven pages across three viewport sizes and checks redrive behavior, including source preservation and duplicate request handling.
