@@ -74,6 +74,7 @@ func (b *tokenBucket) allow(now time.Time) bool {
 func secureAPI(next http.Handler, c securityConfig) http.Handler {
 	expected := sha256.Sum256([]byte(c.key))
 	reads, writes := newBucket(c.readLimit), newBucket(c.writeLimit)
+	probes := newBucket(120)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -100,7 +101,12 @@ func secureAPI(next http.Handler, c securityConfig) http.Handler {
 				return
 			}
 		}
-		if r.Method == http.MethodGet && r.URL.Path == "/health" {
+		if r.Method == http.MethodGet && (r.URL.Path == "/health/live" || r.URL.Path == "/health/ready") {
+			if !probes.allow(time.Now()) {
+				w.Header().Set("Retry-After", "1")
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "probe rate limit exceeded"})
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -458,3 +458,15 @@ Before starting the API, generate a local secret using `openssl rand -hex 32` an
 All routes except GET /health require Authorization: Bearer <key>. The API is single-tenant: anyone with the shared key has access to all jobs. Use HTTPS outside local development. TASKFORGE_ALLOWED_ORIGIN optionally permits one exact browser origin; an unset value denies cross-origin requests. Local Compose ports bind to loopback.
 
 The per-process token buckets default to 120 reads and 10 writes per minute, with bursts up to those capacities; tune using TASKFORGE_READ_LIMIT and TASKFORGE_WRITE_LIMIT. They are shared across authenticated requests and reset on process restart. They are not distributed quotas or a complete denial-of-service defense. Request bodies are limited to 32 KiB and job payloads to 16 KiB. Supported types and payload fields are validated before persistence. Existing max_attempts (1–10) and timeout_seconds (1–3600) bounds remain. For public demo deployment, use a server-side proxy that keeps the key private and enforces additional visitor quotas and access restrictions.
+
+
+### Health and shutdown
+
+- GET /health/live: process liveness, no authentication required.
+- GET /health/ready: PostgreSQL readiness, no authentication required; returns 503 while draining or when PostgreSQL is unavailable.
+- GET /health: authenticated dependency status. Redis failure reports degraded (HTTP 200) while PostgreSQL remains available; database failure reports HTTP 503.
+- Public probes share a separate per-process rate limiter.
+- The API can start with Redis unavailable and continues accepting durable submissions into PostgreSQL. Redis delivery resumes through the dispatcher when connectivity returns.
+- On SIGTERM or interrupt, the API allows up to 20 seconds for active HTTP requests, then cancels the dispatcher and waits up to another 5 seconds.
+- Workers stop reading and reclaiming messages, maintain active heartbeats and allow up to 25 seconds for accepted work to finish. After that they cancel execution, allowing another 5 seconds before forced termination. Unfinished pending messages are recoverable; an interrupted attempt still counts against the execution budget.
+- Compose provides 30-second API and 40-second worker stop grace periods. Dependency probes are connectivity checks, not guarantees that migrations or every downstream operation are working.

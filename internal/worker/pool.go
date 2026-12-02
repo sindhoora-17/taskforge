@@ -47,6 +47,12 @@ func NewPool(
 }
 
 func (p *Pool) Run(ctx context.Context) {
+	p.RunWithDrain(ctx, ctx)
+}
+
+// RunWithDrain stops intake on intakeCtx cancellation but allows accepted work
+// to complete until executionCtx is canceled.
+func (p *Pool) RunWithDrain(intakeCtx, executionCtx context.Context) {
 	var waitGroup sync.WaitGroup
 
 	for workerNumber := 1; workerNumber <= p.concurrency; workerNumber++ {
@@ -60,7 +66,7 @@ func (p *Pool) Run(ctx context.Context) {
 
 		go func() {
 			defer waitGroup.Done()
-			p.runConsumer(ctx, consumerName)
+			p.runConsumer(intakeCtx, executionCtx, consumerName)
 		}()
 	}
 
@@ -69,6 +75,7 @@ func (p *Pool) Run(ctx context.Context) {
 
 func (p *Pool) runConsumer(
 	ctx context.Context,
+	executionCtx context.Context,
 	consumerName string,
 ) {
 	log.Printf("Consumer %s started", consumerName)
@@ -110,9 +117,7 @@ func (p *Pool) runConsumer(
 
 			select {
 			case <-ctx.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
+				timer.Stop()
 
 				return
 
@@ -131,7 +136,7 @@ func (p *Pool) runConsumer(
 			message.Type,
 		)
 
-		if err := processWithHeartbeat(ctx, p.queue, p.processor, consumerName, message, p.heartbeatInterval); err != nil {
+		if err := processWithHeartbeat(executionCtx, p.queue, p.processor, consumerName, message, p.heartbeatInterval); err != nil {
 			log.Printf(
 				"Consumer %s failed job %s: %v",
 				consumerName,

@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"strings"
 	"time"
 
@@ -43,7 +45,8 @@ func main() {
 	security, err := loadSecurityConfig()
 	if err != nil { log.Fatal(err) }
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
@@ -69,11 +72,13 @@ func main() {
 		}
 	}()
 
-	if err := redisQueue.Ping(ctx); err != nil {
-		log.Fatalf("failed to connect to Redis: %v", err)
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 2*time.Second)
+	if err := redisQueue.Ping(probeCtx); err != nil {
+		log.Printf("Redis unavailable at startup; accepting durable submissions: %v", err)
+	} else {
+		log.Println("Connected to Redis")
 	}
-
-	log.Println("Connected to Redis")
+	cancelProbe()
 
 	jobRepository := repository.NewPostgresJobRepository(pool)
 
@@ -87,11 +92,20 @@ func main() {
 		250*time.Millisecond,
 	)
 
-	go outboxDispatcher.Run(ctx)
+	dispatcherCtx, cancelDispatcher := context.WithCancel(context.Background())
+	defer cancelDispatcher()
+	dispatcherDone := make(chan struct{})
+	go func() {
+		defer close(dispatcherDone)
+		outboxDispatcher.Run(dispatcherCtx)
+	}()
+	health := &healthChecks{db: pool, redis: redisQueue}
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /health", health.status)
+	mux.HandleFunc("GET /health/live", health.live)
+	mux.HandleFunc("GET /health/ready", health.ready)
 	mux.HandleFunc("POST /jobs", handler.createJobHandler)
 	mux.HandleFunc("GET /jobs/{id}", handler.getJobHandler)
 	mux.HandleFunc("GET /metrics", handler.metricsHandler)
@@ -108,16 +122,27 @@ func main() {
 
 	log.Println("TaskForge API is running on http://localhost:8080")
 
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatal(err)
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+	case err := <-serveErr:
+		if !errors.Is(err, http.ErrServerClosed) { log.Printf("HTTP server failed: %v", err) }
 	}
-}
-
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "healthy",
-		"service": "taskforge-api",
-	})
+	health.draining.Store(true)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelShutdown()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP drain expired: %v", err)
+		_ = server.Close()
+	}
+	cancelDispatcher()
+	select {
+	case <-dispatcherDone:
+	case <-time.After(5*time.Second):
+		log.Print("dispatcher shutdown deadline expired")
+	}
+	log.Print("API stopped")
 }
 
 func (a *api) metricsHandler(
