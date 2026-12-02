@@ -55,7 +55,10 @@ func TestRefreshPendingPreservesOwnership(t *testing.T) {
 	if err := q.RefreshPending(ctx, "worker-b", id); err != nil {
 		t.Fatalf("new owner should retain ownership: %v", err)
 	}
-	if err := q.Acknowledge(ctx, id); err != nil {
+	if err := q.Acknowledge(ctx, id, "worker-a"); !errors.Is(err, ErrPendingOwnershipLost) {
+		t.Fatalf("stale acknowledgement must fail: %v", err)
+	}
+	if err := q.Acknowledge(ctx, id, "worker-b"); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.RefreshPending(ctx, "worker-b", id); !errors.Is(err, ErrPendingOwnershipLost) {
