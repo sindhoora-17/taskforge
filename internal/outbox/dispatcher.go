@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sindhoora-17/taskforge/internal/job"
+	"github.com/sindhoora-17/taskforge/internal/telemetry"
 )
 
 const (
@@ -100,6 +101,7 @@ func (d *Dispatcher) dispatchNext(
 		SELECT
 			outbox.id,
 			outbox.publish_attempts,
+			outbox.created_at,
 			outbox.event_type,
 			outbox.execution_attempt,
 			COALESCE(outbox.original_message_id, ''),
@@ -133,11 +135,13 @@ ORDER BY
 	var storedJob job.Job
 	var status string
 	var publishAttempts int
+	var eventCreated time.Time
 	var event job.OutboxEvent
 
 	err = tx.QueryRow(ctx, query).Scan(
 		&outboxID,
 		&publishAttempts,
+		&eventCreated,
 		&event.Type,
 		&event.Attempt,
 		&event.OriginalMessageID,
@@ -169,6 +173,7 @@ ORDER BY
 	event.ID = outboxID
 	event.Job = storedJob
 	if err := d.publisher.PublishEvent(ctx, event); err != nil {
+		telemetry.Default.Inc("taskforge_outbox_publish_errors_total")
 		nextPublishAttempt := publishAttempts + 1
 
 		nextAttemptAt := d.now().
@@ -239,6 +244,8 @@ ORDER BY
 		)
 	}
 
+	telemetry.Default.Inc("taskforge_outbox_published_total")
+	telemetry.Default.Observe("taskforge_outbox_event_age_seconds",max(0,time.Since(eventCreated)))
 	log.Printf(
 		"Published outbox event %d for job %s",
 		outboxID,
